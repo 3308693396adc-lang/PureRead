@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "app": "PureRead",
-  "last_allocated": 482708,
-  "last_windows_build": 1,
+  "last_allocated": 482709,
+  "last_windows_build": 2,
   "builds": [
     {
       "version": "1.0.0",
@@ -10,6 +10,14 @@
       "windows_build": 1,
       "status": "baseline_live",
       "note": "Phase 4 initial baseline synced from Release/read/PureRead-android-arm64.apk (retired % 65000 wrap)"
+    },
+    {
+      "version": "1.0.0",
+      "code": 482709,
+      "windows_build": 2,
+      "status": "reserved_candidate",
+      "note": "pureread_release",
+      "utc": "2026-12-02T14:01:16.487396+00:00"
     }
   ]
 }
