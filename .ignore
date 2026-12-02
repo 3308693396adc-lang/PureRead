@@ -1,0 +1,72 @@
+# =============================================================================
+# PureRead 搜索降噪与防泄密规则 (.ignore)
+# =============================================================================
+
+# --- 依赖与虚拟环境 ---
+node_modules/
+.venv/
+venv/
+__pycache__/
+.pnpm-store/
+
+# --- 构建产物 ---
+target/
+dist/
+build/
+out/
+.tmp/
+.dart_tool/
+.gradle/
+.kotlin/
+.cxx/
+ephemeral/
+.idea/
+app/build/
+app/.dart_tool/
+app/android/.gradle/
+app/android/app/build/
+
+# --- 锁文件与压缩资源 ---
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+pubspec.lock
+*.map
+*.min.js
+*.min.css
+
+# --- 大体积数据、模型与敏感材料 ---
+/acceptance*/
+/codex-work/
+/app/codex-work/
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.wav
+*.mp3
+*.mp4
+*.pdf
+*.zip
+*.tar
+*.tar.gz
+*.7z
+*.exe
+*.dll
+*.so
+*.apk
+*.aab
+*.gguf
+*.gguf.part
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.lineage
+*.dpapi
+*.vault.enc
+key.properties
+keystore.properties
+deepseek.key

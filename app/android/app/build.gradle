@@ -1,0 +1,268 @@
+import java.io.FileInputStream
+import java.nio.charset.StandardCharsets
+import java.util.Base64
+import java.util.Properties
+import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.TaskAction
+
+plugins {
+    id "com.android.application"
+    id "dev.flutter.flutter-gradle-plugin"
+}
+
+abstract class VerifyReleaseSigningTask extends DefaultTask {
+    @Input
+    abstract Property<Boolean> getSigningValid()
+
+    @Input
+    abstract Property<String> getDiagnosticMessage()
+
+    @TaskAction
+    void verify() {
+        if (!getSigningValid().get()) {
+            throw new GradleException(getDiagnosticMessage().get())
+        }
+    }
+}
+
+def envTrimmedOrNull = { String... names ->
+    for (String n : names) {
+        String val = providers.environmentVariable(n).getOrNull()
+        if (val != null && !val.trim().isEmpty()) {
+            return val.trim()
+        }
+    }
+    return null
+}
+
+def envSecretOrNull = { String... names ->
+    for (String n : names) {
+        String val = providers.environmentVariable(n).getOrNull()
+        if (val != null && !val.isEmpty()) {
+            return val
+        }
+    }
+    return null
+}
+
+def requiresReleaseOrProfileSigning = { String taskLeafLower ->
+    if (taskLeafLower.startsWith("clean") ||
+        taskLeafLower.contains("unittest") ||
+        taskLeafLower.startsWith("lint")
+    ) {
+        return false
+    }
+    if (!taskLeafLower.contains("release") && !taskLeafLower.contains("profile")) {
+        return false
+    }
+    return taskLeafLower.startsWith("assemble") ||
+        taskLeafLower.startsWith("bundle") ||
+        taskLeafLower.startsWith("package") ||
+        taskLeafLower.startsWith("sign") ||
+        taskLeafLower.startsWith("validatesigning") ||
+        taskLeafLower.startsWith("publish") ||
+        taskLeafLower.startsWith("install")
+}
+
+def requestedTasks = gradle.startParameter.taskNames
+def isPureNonSigningInvocation = !requestedTasks.isEmpty() && requestedTasks.every { String taskName ->
+    String lower = taskName.toLowerCase()
+    int colonIdx = lower.lastIndexOf(':')
+    String leaf = colonIdx >= 0 ? lower.substring(colonIdx + 1) : lower
+    leaf.startsWith("clean") ||
+        leaf == "tasks" ||
+        leaf == "help" ||
+        leaf == "projects" ||
+        leaf == "dependencies" ||
+        leaf.contains("unittest") ||
+        leaf.startsWith("lint") ||
+        (lower.contains("debug") && !requiresReleaseOrProfileSigning(leaf))
+}
+def isDirectReleaseOrProfileSigningRequest = requestedTasks.any { String taskName ->
+    String lower = taskName.toLowerCase()
+    int colonIdx = lower.lastIndexOf(':')
+    String leaf = colonIdx >= 0 ? lower.substring(colonIdx + 1) : lower
+    requiresReleaseOrProfileSigning(leaf)
+}
+
+def userHomePath = envTrimmedOrNull("USERPROFILE") ?: System.getProperty("user.home") ?: ""
+def customSigningDir = envTrimmedOrNull("PUREREAD_SIGNING_DIR", "RECORDING_SIGNING_DIR")
+def signingDir = customSigningDir != null ? new File(customSigningDir) : new File(userHomePath, ".recording-release")
+def releaseKeyFile = new File(signingDir, "key.properties")
+def dpapiFile = new File(signingDir, "credentials.dpapi")
+
+def releaseKeys = new Properties()
+if (releaseKeyFile.isFile()) {
+    new FileInputStream(releaseKeyFile).withCloseable { releaseKeys.load(it) }
+}
+def propTrimmedOrNull = { String key ->
+    String val = releaseKeys.getProperty(key)
+    return (val != null && !val.trim().isEmpty()) ? val.trim() : null
+}
+def propSecretOrNull = { String key ->
+    String val = releaseKeys.getProperty(key)
+    return (val != null && !val.isEmpty()) ? val : null
+}
+
+String explicitStorePass = envSecretOrNull("PUREREAD_KEYSTORE_PASSWORD", "RECORDING_KEYSTORE_PASSWORD")
+    ?: propSecretOrNull("storePassword")
+String explicitKeyPass = envSecretOrNull("PUREREAD_KEY_PASSWORD", "RECORDING_KEY_PASSWORD")
+    ?: propSecretOrNull("keyPassword")
+
+String dpapiStorePass = null
+String dpapiKeyPass = null
+if (!isPureNonSigningInvocation &&
+    (explicitStorePass == null || explicitKeyPass == null) &&
+    dpapiFile.isFile() &&
+    System.getProperty("os.name").toLowerCase().contains("win")
+) {
+    def execOut = providers.exec {
+        ignoreExitValue = true
+        environment("_PS_DPAPI_FILE", dpapiFile.absolutePath)
+        commandLine(
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            'Add-Type -AssemblyName System.Security; ' +
+                '$raw = [System.IO.File]::ReadAllBytes($env:_PS_DPAPI_FILE); ' +
+                '$dec = [System.Security.Cryptography.ProtectedData]::Unprotect($raw, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser); ' +
+                '$obj = [System.Text.Encoding]::UTF8.GetString($dec) | ConvertFrom-Json; ' +
+                'Write-Output ("SP:" + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes([string]$obj.storePassword))); ' +
+                'Write-Output ("KP:" + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes([string]$obj.keyPassword)))'
+        )
+    }
+    if (execOut.result.get().exitValue == 0) {
+        def lines = execOut.standardOutput.asText.get().readLines().collect { it.trim() }
+        for (String line : lines) {
+            if (line.startsWith("SP:")) {
+                String b64 = line.substring(3)
+                if (!b64.isEmpty()) {
+                    dpapiStorePass = new String(Base64.decoder.decode(b64), StandardCharsets.UTF_8)
+                }
+            } else if (line.startsWith("KP:")) {
+                String b64 = line.substring(3)
+                if (!b64.isEmpty()) {
+                    dpapiKeyPass = new String(Base64.decoder.decode(b64), StandardCharsets.UTF_8)
+                }
+            }
+        }
+    }
+}
+
+def rawStorePath = envTrimmedOrNull("PUREREAD_KEYSTORE_FILE", "RECORDING_KEYSTORE_FILE") ?: propTrimmedOrNull("storeFile")
+File resolvedStoreFile = null
+if (rawStorePath != null) {
+    File candidate = new File(rawStorePath)
+    resolvedStoreFile = candidate.isAbsolute() ? candidate : new File(signingDir, rawStorePath)
+}
+String resolvedStorePassword = explicitStorePass ?: dpapiStorePass
+String resolvedKeyAlias = envTrimmedOrNull("PUREREAD_KEY_ALIAS", "RECORDING_KEY_ALIAS")
+    ?: propTrimmedOrNull("keyAlias")
+String resolvedKeyPassword = explicitKeyPass ?: dpapiKeyPass ?: resolvedStorePassword
+
+def missingItems = []
+if (resolvedStoreFile == null) {
+    missingItems.add("storeFile (未设置 PUREREAD_KEYSTORE_FILE/RECORDING_KEYSTORE_FILE 且未找到 ${releaseKeyFile.absolutePath})")
+} else if (!resolvedStoreFile.isFile()) {
+    missingItems.add("storeFile 指向的密钥库文件不存在: ${resolvedStoreFile.absolutePath}")
+}
+if (resolvedStorePassword == null || resolvedStorePassword.isEmpty()) missingItems.add("storePassword")
+if (resolvedKeyAlias == null || resolvedKeyAlias.isEmpty()) missingItems.add("keyAlias")
+if (resolvedKeyPassword == null || resolvedKeyPassword.isEmpty()) missingItems.add("keyPassword")
+
+boolean hasValidReleaseSigning = missingItems.isEmpty()
+String signingErrorText =
+    "[PureRead Signing Gate] Release/Profile 构建缺少正式签名凭据，已移除静默回退 Debug 签名机制并终止构建。\n" +
+        "缺失项: ${missingItems.join('; ')}\n" +
+        "请配置环境变量 (PUREREAD_KEYSTORE_* / RECORDING_KEYSTORE_*) 或确认仓外目录 ${signingDir.absolutePath} 完整。"
+
+if (isDirectReleaseOrProfileSigningRequest && !hasValidReleaseSigning) {
+    throw new GradleException(signingErrorText)
+}
+
+def verifyReleaseSigning = tasks.register("verifyReleaseSigning", VerifyReleaseSigningTask) {
+    signingValid.set(hasValidReleaseSigning)
+    diagnosticMessage.set(signingErrorText)
+}
+
+tasks.configureEach { task ->
+    String taskLeaf = task.name.toLowerCase()
+    if (task.name != "verifyReleaseSigning" && requiresReleaseOrProfileSigning(taskLeaf)) {
+        task.dependsOn(verifyReleaseSigning)
+    }
+}
+
+android {
+    namespace = "app.pureread.pureread"
+    compileSdk = flutter.compileSdkVersion
+    ndkVersion = flutter.ndkVersion
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    defaultConfig {
+        def requestedAbi = providers.environmentVariable("PUREREAD_ANDROID_ABI").getOrNull()
+        def supportedAbis = ["armeabi-v7a", "arm64-v8a", "x86_64"] as Set
+        if (requestedAbi != null && !supportedAbis.contains(requestedAbi)) {
+            throw new GradleException("Unsupported PureRead ABI: ${requestedAbi}")
+        }
+        ndk {
+            abiFilters.clear()
+            abiFilters.addAll(requestedAbi == null ? supportedAbis : ([requestedAbi] as Set))
+        }
+        applicationId = "app.pureread.pureread"
+        minSdk = 24
+        targetSdk = flutter.targetSdkVersion
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
+    }
+
+    signingConfigs {
+        release {
+            if (hasValidReleaseSigning && resolvedStoreFile != null) {
+                storeFile resolvedStoreFile
+                storePassword resolvedStorePassword
+                keyAlias resolvedKeyAlias
+                keyPassword resolvedKeyPassword
+            }
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Compress native .so libraries inside the standalone APK (saves ~50 MB).
+            useLegacyPackaging = true
+            // sherpa_onnx Dart FFI loads libsherpa-onnx-c-api.so only; C++ wrapper is unused.
+            excludes += ["**/libsherpa-onnx-cxx-api.so"]
+        }
+    }
+
+    buildTypes {
+        profile {
+            signingConfig = signingConfigs.release
+        }
+        release {
+            // 严禁在缺少正式密钥时静默回退 signingConfigs.debug
+            signingConfig = signingConfigs.release
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+flutter {
+    source = "../.."
+}

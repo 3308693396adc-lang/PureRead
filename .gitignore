@@ -1,0 +1,74 @@
+# =============================================================================
+# PureRead (app.pureread.pureread) Git 忽略规则 (.gitignore)
+# =============================================================================
+
+# --- 工具链、依赖与构建缓存 ---
+**/node_modules/
+**/.gradle/
+**/.kotlin/
+**/.cxx/
+**/ephemeral/
+**/.dart_tool/
+**/build/
+**/coverage/
+**/__pycache__/
+*.py[cod]
+/dist/
+/.tmp/
+/release/build.lock
+
+# --- 本地测试工作区与运行归档 ---
+/acceptance*/
+/codex-work/
+/app/codex-work/
+
+# --- 私钥、签名材料、本地环境与模型权重（全局红线） ---
+**/*.jks
+**/*.keystore
+**/*.p12
+**/*.pfx
+**/*.pem
+**/*.key
+**/*.cer
+**/*.crt
+**/*.der
+**/*.lineage
+**/*.dpapi
+**/*.vault.enc
+**/key.properties
+**/keystore.properties
+**/local.properties
+**/deepseek.key
+**/cookies.txt
+**/cookies.json
+.env
+.env.*
+!.env.example
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.sqlite
+**/*.sqlite3
+**/*.gguf
+**/*.gguf.part
+**/*.apk
+**/*.aab
+
+# --- 日志、符号与 IDE 噪音 ---
+*.log
+*.iml
+*.ipr
+*.iws
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+app.*.symbols
+app.*.map.json
+
+# --- 精确放行必须入库的预编译 Tailscale (tsnet) 桥接库 ---
+!native/tsnet_bridge/prebuilt/
+!native/tsnet_bridge/prebuilt/**
+!app/android/app/src/main/jniLibs/
+!app/android/app/src/main/jniLibs/**/
+!app/android/app/src/main/jniLibs/**/libtsnet_bridge.so
