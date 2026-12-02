@@ -10,12 +10,30 @@
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-# Auto-derive a monotonically increasing safe internal build number (minutes since 2026-01-01 UTC)
-# so Android / Windows installers always upgrade smoothly in place without manual version bumping.
+$rawProjectRoot = Split-Path -Parent $PSScriptRoot
+$workspaceRoot = Split-Path -Parent $rawProjectRoot
+$pureEnvScript = Join-Path $workspaceRoot 'scripts\pure-env.ps1'
+$identityGuard = Join-Path $workspaceRoot 'scripts\release_identity_guard.py'
+$verifyScript = Join-Path $workspaceRoot 'scripts\verify.ps1'
+
+if (Test-Path -LiteralPath $pureEnvScript) {
+    . $pureEnvScript
+}
+
+# 使用 release_identity_guard.py 持久化单调递增分配 Android versionCode (>482708) 与永不回绕的 Windows 构建号（废除 % 65000 回绕）
+$winBuildNumber = 0
 if ($BuildNumber -le 0) {
-    $epoch = [datetime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
-    $elapsedMinutes = [int][Math]::Floor(([datetime]::UtcNow - $epoch).TotalMinutes)
-    $BuildNumber = [Math]::Max(100, $elapsedMinutes)
+    if (Test-Path -LiteralPath $identityGuard) {
+        $allocRaw = & python $identityGuard reserve-build --root $workspaceRoot --app read --version $Version --note 'pureread_release'
+        if ($LASTEXITCODE -ne 0) { throw "reserve-build 失败 (exit=$LASTEXITCODE)" }
+        $allocObj = $allocRaw | ConvertFrom-Json
+        $BuildNumber = [int]$allocObj.android_version_code
+        $winBuildNumber = [int]$allocObj.windows_build_number
+    } else {
+        throw "未找到统一构建号分配器: $identityGuard"
+    }
+} else {
+    $winBuildNumber = [Math]::Min(65534, [Math]::Max(1, $BuildNumber))
 }
 
 function Invoke-Native([scriptblock]$Command) {
@@ -25,10 +43,13 @@ function Invoke-Native([scriptblock]$Command) {
     if ($LASTEXITCODE -ne 0) { throw "Native command failed with exit code $LASTEXITCODE" }
 }
 
-$rawProjectRoot = Split-Path -Parent $PSScriptRoot
+# 统一复用恒定无空格虚拟盘 W:\PureRead（保留 CMake 与 native hooks 缓存，退出不卸载）
 $substDrive = $null
 $projectRoot = $rawProjectRoot
-if ($rawProjectRoot -match '\s') {
+if ($rawProjectRoot -match '\s' -and (Get-Command Mount-PureWorkspace -ErrorAction SilentlyContinue)) {
+    $wRoot = Mount-PureWorkspace -TargetRoot $workspaceRoot -Quiet
+    $projectRoot = Join-Path $wRoot (Split-Path -Leaf $rawProjectRoot)
+} elseif ($rawProjectRoot -match '\s') {
     foreach ($code in 90..72) {
         $candidate = "$([char]$code):"
         if (-not (Test-Path -LiteralPath "$candidate\")) {
@@ -39,15 +60,6 @@ if ($rawProjectRoot -match '\s') {
                 break
             }
         }
-    }
-    if (-not $substDrive) {
-        try {
-            $fso = New-Object -ComObject Scripting.FileSystemObject
-            $shortRoot = $fso.GetFolder($rawProjectRoot).ShortPath
-            if ($shortRoot -and (Test-Path -LiteralPath $shortRoot -PathType Container)) {
-                $projectRoot = $shortRoot
-            }
-        } catch {}
     }
 }
 $env:JAVA_HOME = $Java
@@ -127,12 +139,27 @@ try {
     $logs = Join-Path $publish 'evidence'
     New-Item -ItemType Directory -Force -Path $logs | Out-Null
 
-    # Windows PE / Inno Setup version segments are 16-bit unsigned integers (<= 65535).
-    $winBuildNumber = [Math]::Max(1, $BuildNumber % 65000)
+    # 使用 release/build_history.json 严格单调递增的 $winBuildNumber（已永久废除 % 65000 回绕）
+    Write-Output "PureRead monotonic build numbers: android=$BuildNumber, windows=$winBuildNumber"
+
+    # 前置 Tier 0 静态暗病与反作弊守卫 + Go tsnet_bridge 单元测试
+    if (Test-Path -LiteralPath $verifyScript) {
+        Invoke-Native { & powershell -ExecutionPolicy Bypass -File $verifyScript -Project read -Tier 0 -SkipMount *> (Join-Path $logs 'tier0-guards.log') }
+    }
+    if (Test-Path -LiteralPath (Join-Path $projectRoot 'native\tsnet_bridge\go.mod')) {
+        Push-Location (Join-Path $projectRoot 'native\tsnet_bridge')
+        try {
+            Invoke-Native { & go test ./... *> (Join-Path $logs 'go-tsnet-test.log') }
+        } finally { Pop-Location }
+    }
 
     $debugSymbolsWin = Join-Path $publish 'debug-symbols\windows'
     $debugSymbolsAndroid = Join-Path $publish 'debug-symbols\android'
     New-Item -ItemType Directory -Force -Path $debugSymbolsWin, $debugSymbolsAndroid | Out-Null
+
+    if (Get-Command Ensure-FlutterPackageConfig -ErrorAction SilentlyContinue) {
+        Ensure-FlutterPackageConfig -FlutterProjectDir (Join-Path $projectRoot 'app') -Quiet
+    }
 
     Push-Location app
     try {
@@ -166,6 +193,12 @@ try {
     [System.IO.Compression.ZipFile]::CreateFromDirectory($portableStage, $portableZip, $zipLevel, $false)
 
     Invoke-Native { & $Inno "/DAppVersion=$Version" "/DAppBuild=$winBuildNumber" "/DBuildDir=$binary" "/DPublishDir=$publish" 'installer\PureRead.iss' *> (Join-Path $logs 'build-installer.log') }
+
+    # L2 发布身份硬门禁：在归档替换 F:\Pure series\Release\read 前强制校验签名指纹、包名、递增 versionCode 与纯净载荷
+    if (Test-Path -LiteralPath $identityGuard) {
+        Invoke-Native { & python $identityGuard verify-apk --root $workspaceRoot --app read --apk (Join-Path $publish 'PureRead-android.apk') --require-strictly-greater-than-live *> (Join-Path $logs 'release-identity-apk.log') }
+        Invoke-Native { & python $identityGuard verify-payload --root $workspaceRoot --app read --path $portableZip *> (Join-Path $logs 'release-identity-win.log') }
+    }
 
     $sums = @('PureRead-windows-setup.exe', 'PureRead-windows-portable.zip', 'PureRead-android.apk') | ForEach-Object {
         $hash = Get-FileHash -LiteralPath (Join-Path $publish $_) -Algorithm SHA256

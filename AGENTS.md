@@ -1,20 +1,34 @@
-# PureRead 开发与发布规范
+# PureRead 开发、测试与发布规范 (AGENTS.md)
 
-## 1. 强制发布打包规矩（每次改动必执行，无需用户提醒）
-- **每次完成代码修改并通过静态分析与测试后，必须自动执行 Android 与 Windows 双端正式打包，并将最新安装包同步替换到 `F:\Pure series\Release\read`**，不要只停留在源码修改阶段等用户催促（除非用户明确要求暂不打包）。
-- **无需人工维护版本号**：日常改动不必递增或修改版本号，也无需在发布文件名中附带版本号；`tool/build_release.ps1` 会自动使用固定清晰的最新安装包文件名，并在底层自动生成单调递增的内部构建号以保证 Android/Windows 直接覆盖安装。
-- **自动归档旧版安装包**：每次替换 `F:\Pure series\Release\read` 中的安装包前，脚本会自动在同路径下创建 `旧版` 文件夹（`F:\Pure series\Release\read\旧版\`），将替换前的旧安装包移入按时间命名的归档子目录保存，绝不直接删除旧版。
-- **统一打包脚本**：所有正式构建统一执行：
+> 继承根级总纲 [../AGENTS.md](../AGENTS.md) 与统一同步契约 [../PURE_SERIES_SYNC_CONTRACT.md](../PURE_SERIES_SYNC_CONTRACT.md)。
+
+## 1. 不可变应用身份、签名与版本锁
+- **Android `applicationId`**：`app.pureread.pureread`（禁止修改）。
+- **Windows Inno Setup `AppId`**：`{C8A4E910-5B2F-4D7A-9E3C-1F6A8B2D4E90}`（禁止修改，支持原位覆盖升级）。
+- **Android 正式签名证书 SHA-256 锁**：`d1d832c5f56b4803b2534f518e2522113ec77be3bcdde202ffda554f6a8b0350`（仓外读取 `%USERPROFILE%\.recording-release\` 或 `PUREREAD_SIGNING_DIR`，严禁缺密钥静默回退 Debug 签名）。
+- **版本号政策**：对外采用固定简洁文件名；内部 Android `versionCode` 与 Windows 构建号均由 `release/build_history.json` 严格单调递增生成（已永久废除每 45.14 天回绕的 `% 65000` 逻辑）。
+
+## 2. 架构墙、同步契约与核心业务红线
+- **数据兼容与本地文库保护**：SQLite 书库 Schema 变更必须向后兼容自动迁移，严禁清空重建用户书库、批注与提炼知识点。
+- **快慢双轨彻底解耦**：统一使用 `Pure Series/PureRead`；元数据快轨（`manifest.json`、`workspace_state.json`、`books/<id>/meta.json`、`knowledge.md`）必须秒级先行同步，严禁被大 `book.pdf` 慢轨阻塞；三方合并墓碑防删后复活；首次 `syncNow` 完成前禁止提前推进 `/v1/sync/watch` 游标；主页零同步转圈/闪烁指示器。
+- **架构与安全防线**：`native/tsnet_bridge/*.go` 须与 `PureNote` 保持字节级一致；关键清单写盘强制 `.tmp -> rename` 原子替换；严禁泄露、打印或打包用户 API Key、本地数据库或签名材料。
+
+## 3. 日常分层快测命令（开发内环）
+- 因路径 `F:\Pure series\PureRead` 含空格，涉及 native assets hook 时统一通过恒定无空格虚拟盘 `W:` 运行（`scripts/verify.ps1` 自动处理）。
+- **自动分层校验（推荐）**：
   ```powershell
-  powershell -ExecutionPolicy Bypass -File "f:\Pure series\PureRead\tool\build_release.ps1" -SharedReleaseDir "F:\Pure series\Release\read"
+  powershell -ExecutionPolicy Bypass -File "..\scripts\verify.ps1" -Project read -Auto
   ```
-- **最终产物交付检查**：构建完成后必须确认 `F:\Pure series\Release\read` 根目录存在最新的全部 4 个文件，且被替换的旧安装包已安全归档至 `F:\Pure series\Release\read\旧版\`：
-  - `PureRead-android-arm64.apk`
-  - `PureRead-windows-x64-setup.exe`
-  - `PureRead-windows-x64-portable.zip`
-  - `PureRead-SHA256SUMS.txt`
+- **单端快速检查命令**：
+  - 静态分析：`cd W:\PureRead\app; flutter analyze --no-pub`
+  - 单测：`cd W:\PureRead\app; flutter test --timeout 60s`
+  - Go 桥接单测：`cd native/tsnet_bridge; go test ./...`
+- 日常改动**禁止**无脑触发双端全量打包。
 
-## 2. 构建与安全注意事项
-- 本仓库路径包含空格（`F:\Pure series\PureRead`），直接在该路径运行 `flutter test` / `flutter build` 会导致 native assets hook 调用 MSVC 失败；独立测试时需通过 `subst` 映射到无空格盘符执行，并在结束后清理 `app/.dart_tool/hooks_runner` 下除 `shared` 外的目录并解除 `subst`（`tool/build_release.ps1` 已自动处理）。
-- 数据模型变更必须保持向后兼容与自动迁移，禁止清空或破坏用户的 SQLite 文库与模型文件。
-- 严禁读取、打印或打包用户的明文 API Key、本地书库或签名密钥材料；Android 仅使用既有 release 签名配置，禁止回退 debug 签名。
+## 4. 正式发布门禁与归档命令（交付外环）
+- 仅在阶段开发收口准备交付安装包时执行（内嵌全量静态分析、全量测试、单调递增构建号与 `release_identity_guard.py` 验签/身份/载荷硬门禁）：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File "tool\build_release.ps1" -SharedReleaseDir "F:\Pure series\Release\read"
+  ```
+- 正式交付目录：`F:\Pure series\Release\read\`（替换前自动归档旧版至 `旧版\`）：
+  - `PureRead-android-arm64.apk`、`PureRead-windows-x64-setup.exe`、`PureRead-windows-x64-portable.zip`、`PureRead-SHA256SUMS.txt`。

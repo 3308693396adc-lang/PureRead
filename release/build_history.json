@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "app": "PureRead",
+  "last_allocated": 482708,
+  "last_windows_build": 1,
+  "builds": [
+    {
+      "version": "1.0.0",
+      "code": 482708,
+      "windows_build": 1,
+      "status": "baseline_live",
+      "note": "Phase 4 initial baseline synced from Release/read/PureRead-android-arm64.apk (retired % 65000 wrap)"
+    }
+  ]
+}

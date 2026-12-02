@@ -660,32 +660,10 @@ class _CloudSyncSectionState extends State<CloudSyncSection> {
   Future<void> _showManualCallbackInputDialog() async {
     final session = _activeOAuthSession;
     if (session == null) return;
-    final ctrl = TextEditingController();
     final pasted = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('手动粘贴授权回调', style: TextStyle(fontSize: 16)),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: '回调地址或授权码 (code)',
-            hintText: '粘贴浏览器地址栏完整链接或 code 参数',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
-            child: const Text('确认'),
-          ),
-        ],
-      ),
+      builder: (_) => const _ManualCallbackInputDialog(),
     );
-    ctrl.dispose();
     if (pasted != null && pasted.isNotEmpty) {
       try {
         session.submitManualInput(pasted);
@@ -2347,6 +2325,50 @@ class _AliyunQrDialogState extends State<_AliyunQrDialog> {
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('取消'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ManualCallbackInputDialog extends StatefulWidget {
+  const _ManualCallbackInputDialog();
+
+  @override
+  State<_ManualCallbackInputDialog> createState() =>
+      _ManualCallbackInputDialogState();
+}
+
+class _ManualCallbackInputDialogState
+    extends State<_ManualCallbackInputDialog> {
+  final TextEditingController _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('手动粘贴授权回调', style: TextStyle(fontSize: 16)),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        decoration: const InputDecoration(
+          labelText: '回调地址或授权码 (code)',
+          hintText: '粘贴浏览器地址栏完整链接或 code 参数',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_ctrl.text.trim()),
+          child: const Text('确认'),
         ),
       ],
     );
