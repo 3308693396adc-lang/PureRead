@@ -17,6 +17,9 @@ import '../data/pureread_db.dart';
 import '../evidence/chapter_check_service.dart';
 import '../evidence/evidence_qa_service.dart';
 import '../indexing/book_indexer.dart';
+import '../novel/novel_ai_companion_service.dart';
+import '../novel/novel_importer.dart';
+import '../novel/novel_toc_recognizer.dart';
 import '../secrets/secret_store.dart';
 import '../speech/offline_transcriber.dart';
 import '../speech/speech_model.dart';
@@ -44,6 +47,8 @@ class PureReadSettings {
     this.useCustomCloudEndpoint = false,
     List<String> cachedRemoteModels = const [],
     this.cloudSync = const CloudDriveSyncConfig(),
+    this.activeLibrarySpace = LibrarySpace.professional,
+    this.novelReaderPrefs = const NovelReaderPrefs(),
   }) : cachedRemoteModels = List<String>.unmodifiable(cachedRemoteModels);
 
   ThemeMode themeMode;
@@ -57,6 +62,12 @@ class PureReadSettings {
   List<String> cachedRemoteModels;
   CloudDriveSyncConfig cloudSync;
 
+  /// 单机本地记忆的上次停留阅读库（退出在哪个库，下次点进去直接进哪个库；不同步覆盖另一台设备）。
+  LibrarySpace activeLibrarySpace;
+
+  /// 单机本地记忆的流式小说排版与主题偏好。
+  NovelReaderPrefs novelReaderPrefs;
+
   Map<String, dynamic> toJson() => {
     'themeMode': themeMode.name,
     'cloudBaseUrl': cloudBaseUrl,
@@ -68,6 +79,8 @@ class PureReadSettings {
     'useCustomCloudEndpoint': useCustomCloudEndpoint,
     'cachedRemoteModels': cachedRemoteModels,
     'cloudSync': cloudSync.toJson(),
+    'activeLibrarySpace': activeLibrarySpace.code,
+    'novelReaderPrefs': novelReaderPrefs.toJson(),
   };
 
   static double _parseSplitRatio(Object? raw, double fallback) {
@@ -141,6 +154,14 @@ class PureReadSettings {
       cloudSync: CloudDriveSyncConfig.fromJson(
         m['cloudSync'] is Map
             ? Map<String, dynamic>.from(m['cloudSync'] as Map)
+            : null,
+      ),
+      activeLibrarySpace: LibrarySpace.fromCode(
+        '${m['activeLibrarySpace'] ?? ''}',
+      ),
+      novelReaderPrefs: NovelReaderPrefs.fromJson(
+        m['novelReaderPrefs'] is Map
+            ? Map<String, dynamic>.from(m['novelReaderPrefs'] as Map)
             : null,
       ),
     );
@@ -275,6 +296,12 @@ class PureReadController extends ChangeNotifier {
       booksStorageDir: booksDir,
       router: this.router,
     );
+    novelImporter = NovelImporter(
+      db: db,
+      booksStorageDir: booksDir,
+      pdfIndexer: indexer,
+    );
+    novelCompanion = NovelAiCompanionService(db: db, router: this.router);
     qaService = EvidenceQaService(db: db, router: this.router);
     checkService = ChapterCheckService(db: db, router: this.router);
     syncServer = PureReadSyncServer(db: db, tsnet: this.tsnet);
@@ -324,6 +351,8 @@ class PureReadController extends ChangeNotifier {
   final LocalLlmRuntimeManager runtimeManager;
   late final LlmProviderRouter router;
   late final BookIndexer indexer;
+  late final NovelImporter novelImporter;
+  late final NovelAiCompanionService novelCompanion;
   late final EvidenceQaService qaService;
   late final ChapterCheckService checkService;
   final TsnetService tsnet;
@@ -334,7 +363,7 @@ class PureReadController extends ChangeNotifier {
 
   bool _hasCloudKey = false;
   bool _speechReady = false;
-  int _topNavIndex = 0; // 0: 主工作台, 1: 文库
+  int _topNavIndex = 0; // 0: 双阅读库主页（专业/娱乐）, 1: AI 助手工作台
   String? _activeProjectId;
   String? _activeSessionId;
   final List<PdfJumpTarget> _openPdfTabs = [];
@@ -362,6 +391,9 @@ class PureReadController extends ChangeNotifier {
   bool get hasCloudKey => _hasCloudKey;
   bool get speechReady => _speechReady;
   int get topNavIndex => _topNavIndex;
+  bool get isOnAiWorkbench => _topNavIndex == 1;
+  LibrarySpace get activeLibrarySpace => settings.activeLibrarySpace;
+  NovelReaderPrefs get novelReaderPrefs => settings.novelReaderPrefs;
   String? get activeProjectId => _activeProjectId;
   String? get activeSessionId => _activeSessionId;
   ChatProject? get activeProject =>
@@ -703,6 +735,7 @@ class PureReadController extends ChangeNotifier {
     required String bookId,
     required int physicalPage,
     String? chapterId,
+    double? readProgress,
     bool triggerAutoSync = true,
   }) {
     if (_disposed || bookId.trim().isEmpty) return;
@@ -710,9 +743,47 @@ class PureReadController extends ChangeNotifier {
       bookId: bookId,
       physicalPage: physicalPage,
       chapterId: chapterId,
+      readProgress: readProgress,
       updateGlobalLastActive: true,
     );
     notifyDataChanged(triggerCloudAutoSync: triggerAutoSync);
+  }
+
+  /// 切换当前活跃阅读库（专业阅读 / 娱乐阅读）并立即原子落盘，确保切库后即使立刻强杀进程，下次启动也直达上次停留的库。
+  Future<void> setActiveLibrarySpace(LibrarySpace space) async {
+    if (space == LibrarySpace.entertainment) {
+      db.ensureEntertainmentDefaultCategory();
+    }
+    if (settings.activeLibrarySpace == space) return;
+    settings.activeLibrarySpace = space;
+    _saveSettingsSync();
+    _safeNotifyListeners();
+  }
+
+  /// 更新并本地持久化流式小说阅读排版、背景主题与翻页模式偏好。
+  Future<void> updateNovelReaderPrefs(NovelReaderPrefs prefs) async {
+    settings.novelReaderPrefs = prefs;
+    _saveSettingsSync();
+    _safeNotifyListeners();
+  }
+
+  void _saveSettingsSync() {
+    try {
+      settingsFile.parent.createSync(recursive: true);
+      final tmp = File('${settingsFile.path}.tmp');
+      tmp.writeAsStringSync(jsonEncode(settings.toJson()), flush: true);
+      if (settingsFile.existsSync()) settingsFile.deleteSync();
+      tmp.renameSync(settingsFile.path);
+    } catch (_) {}
+  }
+
+  void openAiWorkbench() => setTopNavIndex(1);
+
+  void openLibraryHome({LibrarySpace? space}) {
+    if (space != null) {
+      unawaited(setActiveLibrarySpace(space));
+    }
+    setTopNavIndex(0);
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
@@ -948,11 +1019,12 @@ class PureReadController extends ChangeNotifier {
     return updated;
   }
 
-  /// 删除指定书籍：若正在后台提炼该书则先安全停止，同时关闭已打开的 PDF 标签页。
+  /// 删除指定书籍：若正在后台提炼该书则先安全停止，同时关闭已打开的 PDF 标签页并清理本地封面缓存。
   void deleteBookAndCleanup(String bookId) {
     if (_knowledgeExtraction?.bookId == bookId) {
       cancelKnowledgeExtraction();
     }
+    final existing = db.getBook(bookId);
     _openPdfTabs.removeWhere((tab) => tab.bookId == bookId);
     if (_openPdfTabs.isEmpty) {
       _activePdfTabIndex = 0;
@@ -961,7 +1033,101 @@ class PureReadController extends ChangeNotifier {
     }
     db.deleteBook(bookId);
     db.recordDeletedBook(bookId);
+    if (existing != null && existing.coverPath.isNotEmpty) {
+      _deleteManagedBookFileQuietly(existing.coverPath);
+    }
     notifyDataChanged();
+  }
+
+  /// 为指定书籍导入并持久化自定义封面图片（原子拷贝至应用书库目录，绕过外部路径权限失效与旧图缓存）。
+  Future<PureBook> setBookCoverImage({
+    required String bookId,
+    required File sourceImage,
+  }) async {
+    final existing = db.getBook(bookId);
+    if (existing == null) {
+      throw StateError('未找到该书籍：$bookId');
+    }
+    if (!await sourceImage.exists()) {
+      throw FileSystemException('封面图片文件不存在', sourceImage.path);
+    }
+    final bytes = await sourceImage.readAsBytes();
+    if (bytes.isEmpty) {
+      throw StateError('所选图片为空文件');
+    }
+    const maxCoverBytes = 20 * 1024 * 1024;
+    if (bytes.length > maxCoverBytes) {
+      throw StateError('封面图片不能超过 20 MB');
+    }
+
+    const allowedExts = {
+      'png',
+      'jpg',
+      'jpeg',
+      'webp',
+      'gif',
+      'bmp',
+      'heic',
+      'heif',
+    };
+    final rawExt = p
+        .extension(sourceImage.path)
+        .replaceFirst('.', '')
+        .toLowerCase();
+    final safeExt = allowedExts.contains(rawExt) ? rawExt : 'jpg';
+
+    await booksDir.create(recursive: true);
+    final stamp = DateTime.now().toUtc().microsecondsSinceEpoch;
+    final targetPath = p.join(booksDir.path, '${bookId}_cover_$stamp.$safeExt');
+    final tmpFile = File('$targetPath.tmp');
+    await tmpFile.writeAsBytes(bytes, flush: true);
+    final targetFile = File(targetPath);
+    if (await targetFile.exists()) {
+      await targetFile.delete();
+    }
+    await tmpFile.rename(targetPath);
+
+    final previousCoverPath = existing.coverPath;
+    db.updateBookCoverPath(bookId, targetPath);
+
+    if (previousCoverPath.isNotEmpty && previousCoverPath != targetPath) {
+      _deleteManagedBookFileQuietly(previousCoverPath);
+    }
+
+    if (!_disposed) {
+      notifyDataChanged();
+    }
+    return db.getBook(bookId) ?? existing.copyWith(coverPath: targetPath);
+  }
+
+  /// 清除指定书籍的自定义封面并恢复默认封面。
+  Future<void> clearBookCoverImage(String bookId) async {
+    final existing = db.getBook(bookId);
+    if (existing == null) return;
+    final previousCoverPath = existing.coverPath;
+    db.updateBookCoverPath(bookId, '');
+    if (previousCoverPath.isNotEmpty) {
+      _deleteManagedBookFileQuietly(previousCoverPath);
+    }
+    if (!_disposed) {
+      notifyDataChanged();
+    }
+  }
+
+  /// 仅安全删除位于 `booksDir` 内部由应用托管的旧封面文件，绝不误删外部相册原图。
+  void _deleteManagedBookFileQuietly(String filePath) {
+    try {
+      final clean = filePath.trim();
+      if (clean.isEmpty) return;
+      final normalizedRoot = p.normalize(booksDir.absolute.path).toLowerCase();
+      final normalizedFile = p.normalize(File(clean).absolute.path).toLowerCase();
+      if (!normalizedFile.startsWith(normalizedRoot)) return;
+      final f = File(clean);
+      if (f.existsSync()) {
+        unawaited(FileImage(f).evict());
+        f.deleteSync();
+      }
+    } catch (_) {}
   }
 
   Future<void> saveSettings() async {
@@ -1336,6 +1502,77 @@ class PureReadController extends ChangeNotifier {
       _safeNotifyListeners();
       rethrow;
     }
+  }
+
+  /// 应用级整本小说导入（覆盖 TXT / EPUB / MOBI / AZW3 / FB2 / MD / HTML / PDF + 自动目录识别）。
+  Future<({PureBook book, int chapterCount, String tocStrategyLabel})>
+  importNovelBook({
+    required File sourceFile,
+    String? categoryId,
+    LibrarySpace librarySpace = LibrarySpace.entertainment,
+    String? titleOverride,
+    NovelTocRuleMode tocMode = NovelTocRuleMode.auto,
+    String? customRegexPattern,
+  }) async {
+    if (isLibraryTaskBusy) {
+      throw StateError('当前已有后台文库任务正在进行，请稍候。');
+    }
+    final effectiveCatId = (categoryId != null && categoryId.trim().isNotEmpty)
+        ? categoryId.trim()
+        : (librarySpace == LibrarySpace.entertainment
+              ? db.ensureEntertainmentDefaultCategory().id
+              : PureReadDb.defaultProfessionalCategoryId);
+
+    _indexingBookId = null;
+    _indexingProgress = const IndexingProgress(
+      stage: '正在导入小说并识别整本目录…',
+      progress: 0.04,
+    );
+    _safeNotifyListeners();
+    try {
+      final result = await novelImporter.importNovelFile(
+        sourceFile: sourceFile,
+        categoryId: effectiveCatId,
+        librarySpace: librarySpace,
+        titleOverride: titleOverride,
+        tocMode: tocMode,
+        customRegexPattern: customRegexPattern,
+        onProgress: (prog) {
+          if (_disposed) return;
+          _indexingProgress = prog;
+          _safeNotifyListeners();
+        },
+      );
+      _indexingProgress = null;
+      _indexingBookId = null;
+      if (!_disposed) {
+        notifyDataChanged();
+      }
+      return result;
+    } catch (_) {
+      _indexingProgress = null;
+      _indexingBookId = null;
+      _safeNotifyListeners();
+      rethrow;
+    }
+  }
+
+  /// 一键按指定模式或自定义正则重新识别已导入流式小说的全书目录。
+  Future<({PureBook book, int chapterCount, String tocStrategyLabel})>
+  rebuildNovelToc({
+    required String bookId,
+    required NovelTocRuleMode mode,
+    String? customRegexPattern,
+  }) async {
+    final result = await novelImporter.rebuildNovelToc(
+      bookId: bookId,
+      mode: mode,
+      customRegexPattern: customRegexPattern,
+    );
+    if (!_disposed) {
+      notifyDataChanged();
+    }
+    return result;
   }
 
   /// 应用级重新提取书籍目录（切换至主页不丢失进度状态）。

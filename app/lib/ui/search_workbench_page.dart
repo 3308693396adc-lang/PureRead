@@ -27,6 +27,7 @@ class SearchWorkbenchPage extends StatefulWidget {
     required this.onOpenChapterInLibrary,
     this.onOpenLibrary,
     this.onOpenBookInLibrary,
+    this.showBackButton = false,
     this.filePickerOverride,
     this.imagePickerOverride,
   });
@@ -36,8 +37,11 @@ class SearchWorkbenchPage extends StatefulWidget {
   final void Function(String bookId, String chapterId, int physicalPage)
   onOpenChapterInLibrary;
 
-  /// 点击右上角书本透明玻璃圆圈进入文库的回调（未传时默认切至 topNavIndex = 1）。
+  /// 点击右上角书本透明玻璃圆圈或左上角返回圆圈返回文库的回调。
   final VoidCallback? onOpenLibrary;
+
+  /// 是否在顶栏左侧展示返回当前阅读库的透明玻璃小圆圈（从双库主页右上角 AI 小圆圈进入时为 true）。
+  final bool showBackButton;
 
   /// 点击主页后台提炼状态胶囊直达对应书本目录的回调。
   final void Function(String bookId)? onOpenBookInLibrary;
@@ -95,7 +99,7 @@ class _SearchWorkbenchPageState extends State<SearchWorkbenchPage> {
     if (widget.onOpenLibrary != null) {
       widget.onOpenLibrary!();
     } else {
-      widget.controller.setTopNavIndex(1);
+      widget.controller.openLibraryHome();
     }
   }
 
@@ -458,7 +462,9 @@ class _SearchWorkbenchPageState extends State<SearchWorkbenchPage> {
   /// - 紧贴 `+` 按钮上方展开（空间不足时自动下翻），零暗屏遮罩（`barrierColor: Colors.transparent`）
   /// - 纯净竖排 3 项（文件 / 图片 / 书库），点「书库」后原位切换为简洁勾选列表
   Future<void> _openAttachMenu() async {
-    final books = widget.controller.db.listBooks();
+    final books = widget.controller.db.listBooks(
+      space: LibrarySpace.professional,
+    );
     final p = PureReadPalette.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final media = MediaQuery.of(context);
@@ -1286,6 +1292,18 @@ class _SearchWorkbenchPageState extends State<SearchWorkbenchPage> {
         padding: const EdgeInsets.symmetric(horizontal: 14),
         child: Row(
           children: [
+            if (widget.showBackButton) ...[
+              LiquidGlassCircleButton(
+                key: const ValueKey('btn-ai-back'),
+                size: 38,
+                iconSize: 16,
+                icon: Icons.arrow_back_ios_new_rounded,
+                semanticLabel: '返回阅读库',
+                tooltip: '返回阅读库',
+                onTap: _openLibrary,
+              ),
+              const SizedBox(width: 10),
+            ],
             Expanded(
               child: (activeProj == null && bgExtraction == null)
                   ? const SizedBox.shrink()
@@ -1471,7 +1489,9 @@ class _SearchWorkbenchPageState extends State<SearchWorkbenchPage> {
             final sessions = widget.controller.listChatSessions(
               projectId: activeProjId ?? '',
             );
-            final allBooks = widget.controller.db.listBooks();
+            final allBooks = widget.controller.db.listBooks(
+      space: LibrarySpace.professional,
+    );
             final bookTitleMap = {for (final b in allBooks) b.id: b.title};
 
             return SafeArea(
@@ -1878,7 +1898,9 @@ class _SearchWorkbenchPageState extends State<SearchWorkbenchPage> {
   }
 
   Future<bool> _openProjectEditorDialog({ChatProject? editing}) async {
-    final books = widget.controller.db.listBooks();
+    final books = widget.controller.db.listBooks(
+      space: LibrarySpace.professional,
+    );
     final result = await showDialog<
       ({String name, String instruction, List<String> bookIds})
     >(
@@ -2253,7 +2275,9 @@ class _SearchWorkbenchPageState extends State<SearchWorkbenchPage> {
   /// 输入 `@` 触发的极简书本提及候选浮层（桌面端与移动端一致）。
   Widget _buildMentionBookPicker(PureReadPalette p) {
     final query = (_mentionQuery ?? '').trim().toLowerCase();
-    final allBooks = widget.controller.db.listBooks();
+    final allBooks = widget.controller.db.listBooks(
+      space: LibrarySpace.professional,
+    );
     final matchedBooks = query.isEmpty
         ? allBooks
         : allBooks

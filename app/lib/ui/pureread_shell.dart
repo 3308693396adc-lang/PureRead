@@ -5,17 +5,20 @@ import 'package:flutter/material.dart';
 import '../data/models.dart';
 import '../state/pureread_controller.dart';
 import '../theme/pureread_theme.dart';
+import 'entertainment_library_view.dart';
 import 'library_page.dart';
 import 'liquid_glass.dart';
 import 'motion_primitives.dart';
+import 'novel_reader_page.dart';
 import 'pdf_evidence_viewer.dart';
 import 'search_workbench_page.dart';
 import 'settings_sync_page.dart';
 
-/// PureRead 极简顶层导航壳层：
-/// - 彻底移除左侧侧滑菜单栏，改由主工作台右上角三个「透明玻璃小圆圈」（对话项目 +、文库、设置）直达各核心页面；
-/// - 内置全局 [PopScope] 拦截 Android 系统返回键与边缘侧滑：在文库内逐级回退
-///   （沉浸阅读 -> 原文精读 -> 书籍目录 -> 分类书架 -> 文库分类 -> 返回主工作台），防止误退 App。
+/// PureRead 极简双库顶层导航壳层：
+/// - 主页默认直接呈现上次退出时所在的阅读库（专业知识阅读库 / 娱乐阅读库），单机本地记忆不跨端干扰；
+/// - AI 助手收归主页右上角「透明玻璃小圆圈」，随呼随用，按返回键即刻回到刚才所在的阅读库；
+/// - 内置全局 [PopScope] 拦截 Android 系统返回键与边缘侧滑：在 AI 工作台回退至阅读库，在专业库内逐级回退
+///   （沉浸阅读 -> 原文精读 -> 书籍目录 -> 分类书架 -> 专业库首页），防止误退 App。
 class PureReadShell extends StatefulWidget {
   const PureReadShell({super.key, required this.controller});
 
@@ -32,7 +35,7 @@ class _PureReadShellState extends State<PureReadShell> {
   String? _jumpBookId;
   String? _jumpChapterId;
   int? _jumpPage;
-  bool _enteredLibraryFromSearch = false;
+  bool _enteredLibraryFromAi = false;
 
   @override
   void initState() {
@@ -92,43 +95,121 @@ class _PureReadShellState extends State<PureReadShell> {
     if (mounted) setState(() {});
   }
 
-  void _openLibrary() {
+  void _switchSpace(LibrarySpace space) {
     FocusScope.of(context).unfocus();
     setState(() {
-      _enteredLibraryFromSearch = false;
+      _enteredLibraryFromAi = false;
       _jumpBookId = null;
       _jumpChapterId = null;
       _jumpPage = null;
     });
-    widget.controller.setTopNavIndex(1);
+    unawaited(widget.controller.setActiveLibrarySpace(space));
   }
 
-  void _openBookInLibrary(String bookId) {
+  void _openAiWorkbench() {
+    FocusScope.of(context).unfocus();
+    widget.controller.openAiWorkbench();
+  }
+
+  void _returnToLibraryHome() {
     FocusScope.of(context).unfocus();
     setState(() {
-      _enteredLibraryFromSearch = false;
+      _enteredLibraryFromAi = false;
+      _jumpBookId = null;
+      _jumpChapterId = null;
+      _jumpPage = null;
+    });
+    widget.controller.openLibraryHome();
+  }
+
+  void _openBookInProfessionalLibrary(String bookId) {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _enteredLibraryFromAi = false;
       _jumpBookId = bookId;
       _jumpChapterId = null;
       _jumpPage = null;
     });
-    widget.controller.setTopNavIndex(1);
+    widget.controller.openLibraryHome(space: LibrarySpace.professional);
   }
 
-  void _returnFromLibraryToSearch() {
+  void _openChapterFromAi(String bookId, String chapterId, int page) {
+    FocusScope.of(context).unfocus();
     setState(() {
-      _enteredLibraryFromSearch = false;
+      _jumpBookId = bookId;
+      _jumpChapterId = chapterId;
+      _jumpPage = page;
+      _enteredLibraryFromAi = true;
+    });
+    widget.controller.openLibraryHome(space: LibrarySpace.professional);
+  }
+
+  void _returnFromProfessionalJumpToAi() {
+    setState(() {
+      _enteredLibraryFromAi = false;
       _jumpBookId = null;
       _jumpChapterId = null;
       _jumpPage = null;
     });
-    widget.controller.setTopNavIndex(0);
+    widget.controller.openAiWorkbench();
+  }
+
+  void _openNovelReader(PureBook book, {int? initialChapterIndex}) {
+    FocusScope.of(context).unfocus();
+    Navigator.of(context).push(
+      LiquidPageRoute<void>(
+        builder: (_) => NovelReaderPage(
+          controller: widget.controller,
+          bookId: book.id,
+          initialChapterIndex: initialChapterIndex,
+        ),
+      ),
+    );
+  }
+
+  void _openEntertainmentPdf(PureBook book) {
+    FocusScope.of(context).unfocus();
+    final targetPage = book.lastReadPage < 1 ? 1 : book.lastReadPage;
+    Navigator.of(context).push(
+      LiquidPageRoute<void>(
+        builder: (routeCtx) => Scaffold(
+          backgroundColor: PureReadPalette.of(routeCtx).canvas,
+          body: SafeArea(
+            child: PdfEvidenceViewer(
+              controller: widget.controller,
+              target: PdfJumpTarget(
+                bookId: book.id,
+                bookTitle: book.title,
+                pdfPath: book.pdfPath,
+                physicalPage: targetPage,
+                logicalPage: book.toLogicalPage(targetPage),
+                pageOffset: book.pageOffset,
+                chapterId: book.lastReadChapterId,
+              ),
+              onClose: () => Navigator.of(routeCtx).pop(),
+              onPageChanged: (page) {
+                widget.controller.recordReadingProgress(
+                  bookId: book.id,
+                  physicalPage: page,
+                  triggerAutoSync: true,
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _handleSystemBack() {
-    if (widget.controller.topNavIndex == 1) {
+    if (widget.controller.isOnAiWorkbench) {
+      _returnToLibraryHome();
+      return;
+    }
+    if (widget.controller.activeLibrarySpace == LibrarySpace.professional) {
       final handled = _libraryBackDispatcher.dispatchBack();
-      if (!handled) {
-        _returnFromLibraryToSearch();
+      if (!handled && _enteredLibraryFromAi) {
+        _returnFromProfessionalJumpToAi();
       }
     }
   }
@@ -190,8 +271,52 @@ class _PureReadShellState extends State<PureReadShell> {
   @override
   Widget build(BuildContext context) {
     final p = PureReadPalette.of(context);
-    final navIdx = widget.controller.topNavIndex;
-    final canPopApp = navIdx == 0;
+    final isAi = widget.controller.isOnAiWorkbench;
+    final space = widget.controller.activeLibrarySpace;
+    final canPopApp =
+        !isAi &&
+        (space == LibrarySpace.entertainment ||
+            !_libraryBackDispatcher.canNavigateBack);
+
+    final Widget activeChild;
+    if (isAi) {
+      activeChild = SearchWorkbenchPage(
+        key: const ValueKey('page-search'),
+        controller: widget.controller,
+        showBackButton: true,
+        onOpenLibrary: _returnToLibraryHome,
+        onOpenBookInLibrary: _openBookInProfessionalLibrary,
+        onOpenSettings: _openSettings,
+        onOpenChapterInLibrary: _openChapterFromAi,
+      );
+    } else if (space == LibrarySpace.entertainment) {
+      activeChild = EntertainmentLibraryView(
+        key: const ValueKey('page-entertainment-library'),
+        controller: widget.controller,
+        onSwitchSpace: _switchSpace,
+        onOpenAi: _openAiWorkbench,
+        onOpenSettings: _openSettings,
+        onOpenNovelBook: _openNovelReader,
+        onOpenPdfBook: _openEntertainmentPdf,
+      );
+    } else {
+      activeChild = LibraryPage(
+        key: const ValueKey('page-library'),
+        controller: widget.controller,
+        initialBookId: _jumpBookId,
+        initialChapterId: _jumpChapterId,
+        initialPage: _jumpPage,
+        enteredFromExternalJump: _enteredLibraryFromAi,
+        onReturnToPreviousView: _enteredLibraryFromAi
+            ? _returnFromProfessionalJumpToAi
+            : null,
+        onSwitchSpace: _switchSpace,
+        onOpenAi: _openAiWorkbench,
+        onOpenSettings: _openSettings,
+        manageSystemBack: false,
+        backDispatcher: _libraryBackDispatcher,
+      );
+    }
 
     return PopScope(
       canPop: canPopApp,
@@ -203,36 +328,14 @@ class _PureReadShellState extends State<PureReadShell> {
         backgroundColor: p.canvas,
         body: LiquidAmbientBackdrop(
           child: SafeArea(
-            child: LiquidViewSwitcher(
-              child: navIdx == 0
-                  ? SearchWorkbenchPage(
-                      key: const ValueKey('page-search'),
-                      controller: widget.controller,
-                      onOpenLibrary: _openLibrary,
-                      onOpenBookInLibrary: _openBookInLibrary,
-                      onOpenSettings: _openSettings,
-                      onOpenChapterInLibrary: (bookId, chapterId, page) {
-                        setState(() {
-                          _jumpBookId = bookId;
-                          _jumpChapterId = chapterId;
-                          _jumpPage = page;
-                          _enteredLibraryFromSearch = true;
-                        });
-                        widget.controller.setTopNavIndex(1);
-                      },
-                    )
-                  : LibraryPage(
-                      key: const ValueKey('page-library'),
-                      controller: widget.controller,
-                      initialBookId: _jumpBookId,
-                      initialChapterId: _jumpChapterId,
-                      initialPage: _jumpPage,
-                      enteredFromExternalJump: _enteredLibraryFromSearch,
-                      onReturnToPreviousView: _returnFromLibraryToSearch,
-                      onOpenSettings: _openSettings,
-                      manageSystemBack: false,
-                      backDispatcher: _libraryBackDispatcher,
-                    ),
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              reverseDuration: const Duration(milliseconds: 160),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              transitionBuilder: (child, animation) =>
+                  FadeTransition(opacity: animation, child: child),
+              child: activeChild,
             ),
           ),
         ),

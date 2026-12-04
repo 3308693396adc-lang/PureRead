@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS categories (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   discipline TEXT NOT NULL DEFAULT '通用学术',
+  library_space TEXT NOT NULL DEFAULT 'professional',
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
@@ -171,6 +172,9 @@ CREATE TABLE IF NOT EXISTS books (
   title TEXT NOT NULL,
   author TEXT NOT NULL DEFAULT '',
   discipline TEXT NOT NULL DEFAULT '通用学术',
+  library_space TEXT NOT NULL DEFAULT 'professional',
+  book_format TEXT NOT NULL DEFAULT 'pdf',
+  cover_path TEXT NOT NULL DEFAULT '',
   pdf_path TEXT NOT NULL,
   pdf_sha256 TEXT NOT NULL DEFAULT '',
   pdf_bytes INTEGER NOT NULL DEFAULT 0,
@@ -183,8 +187,25 @@ CREATE TABLE IF NOT EXISTS books (
   updated_at TEXT NOT NULL,
   last_read_page INTEGER NOT NULL DEFAULT 1,
   last_read_chapter_id TEXT NOT NULL DEFAULT '',
+  last_read_progress REAL NOT NULL DEFAULT 0.0,
   last_read_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS novel_chapters (
+  book_id TEXT NOT NULL,
+  chapter_index INTEGER NOT NULL,
+  toc_node_id TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  volume_title TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL,
+  word_count INTEGER NOT NULL DEFAULT 0,
+  start_offset INTEGER NOT NULL DEFAULT 0,
+  end_offset INTEGER NOT NULL DEFAULT 0,
+  image_paths_json TEXT NOT NULL DEFAULT '[]',
+  PRIMARY KEY (book_id, chapter_index),
+  FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_novel_chapters_toc ON novel_chapters(book_id, toc_node_id);
 
 CREATE TABLE IF NOT EXISTS toc_nodes (
   id TEXT PRIMARY KEY,
@@ -323,11 +344,36 @@ CREATE TABLE IF NOT EXISTS app_meta (
 );
 ''');
 
-    // 平滑迁移旧版数据库：补充 books 阅读进度列与 qa_turns.session_id 列。
+    // 平滑迁移旧版数据库：补充 categories/books 双库与小说格式列、阅读进度列与 qa_turns.session_id 列。
+    final catCols = _db
+        .select('PRAGMA table_info(categories)')
+        .map((r) => '${r['name'] ?? ''}')
+        .toSet();
+    if (!catCols.contains('library_space')) {
+      _db.execute(
+        "ALTER TABLE categories ADD COLUMN library_space TEXT NOT NULL DEFAULT 'professional'",
+      );
+    }
+
     final bookCols = _db
         .select('PRAGMA table_info(books)')
         .map((r) => '${r['name'] ?? ''}')
         .toSet();
+    if (!bookCols.contains('library_space')) {
+      _db.execute(
+        "ALTER TABLE books ADD COLUMN library_space TEXT NOT NULL DEFAULT 'professional'",
+      );
+    }
+    if (!bookCols.contains('book_format')) {
+      _db.execute(
+        "ALTER TABLE books ADD COLUMN book_format TEXT NOT NULL DEFAULT 'pdf'",
+      );
+    }
+    if (!bookCols.contains('cover_path')) {
+      _db.execute(
+        "ALTER TABLE books ADD COLUMN cover_path TEXT NOT NULL DEFAULT ''",
+      );
+    }
     if (!bookCols.contains('last_read_page')) {
       _db.execute(
         'ALTER TABLE books ADD COLUMN last_read_page INTEGER NOT NULL DEFAULT 1',
@@ -336,6 +382,11 @@ CREATE TABLE IF NOT EXISTS app_meta (
     if (!bookCols.contains('last_read_chapter_id')) {
       _db.execute(
         "ALTER TABLE books ADD COLUMN last_read_chapter_id TEXT NOT NULL DEFAULT ''",
+      );
+    }
+    if (!bookCols.contains('last_read_progress')) {
+      _db.execute(
+        'ALTER TABLE books ADD COLUMN last_read_progress REAL NOT NULL DEFAULT 0.0',
       );
     }
     if (!bookCols.contains('last_read_at')) {
@@ -400,35 +451,82 @@ CREATE TABLE IF NOT EXISTS app_meta (
     );
   }
 
-  // ---- Categories ----
-  List<LibraryCategory> listCategories() {
-    final rows = _db.select(
-      'SELECT * FROM categories ORDER BY sort_order ASC, created_at ASC',
+  static const String defaultProfessionalCategoryId = 'cat_default';
+  static const String defaultEntertainmentCategoryId =
+      'cat_entertainment_default';
+
+  /// 幂等确保娱乐阅读默认书单存在（按需创建，不干扰纯专业库旧有行为）。
+  LibraryCategory ensureEntertainmentDefaultCategory() {
+    final existing = listCategories(space: LibrarySpace.entertainment);
+    if (existing.isNotEmpty) {
+      return existing.firstWhere(
+        (c) => c.id == defaultEntertainmentCategoryId,
+        orElse: () => existing.first,
+      );
+    }
+    final cat = LibraryCategory(
+      id: defaultEntertainmentCategoryId,
+      name: '默认书单',
+      discipline: '娱乐阅读',
+      librarySpace: LibrarySpace.entertainment,
+      sortOrder: 0,
+      createdAt: DateTime.now().toUtc(),
     );
+    upsertCategory(cat);
+    return cat;
+  }
+
+  // ---- Categories ----
+  List<LibraryCategory> listCategories({LibrarySpace? space}) {
+    final rows = space == null
+        ? _db.select(
+            'SELECT * FROM categories ORDER BY sort_order ASC, created_at ASC',
+          )
+        : _db.select(
+            'SELECT * FROM categories WHERE library_space = ? '
+            'ORDER BY sort_order ASC, created_at ASC',
+            [space.code],
+          );
     return rows.map((r) => LibraryCategory.fromMap(r)).toList(growable: false);
   }
 
   void upsertCategory(LibraryCategory cat) {
     _db.execute(
       '''
-INSERT INTO categories(id, name, discipline, sort_order, created_at)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO categories(id, name, discipline, library_space, sort_order, created_at)
+VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   name = excluded.name,
   discipline = excluded.discipline,
+  library_space = excluded.library_space,
   sort_order = excluded.sort_order
 ''',
-      [cat.id, cat.name, cat.discipline, cat.sortOrder, cat.createdAt.toIso8601String()],
+      [
+        cat.id,
+        cat.name,
+        cat.discipline,
+        cat.librarySpace.code,
+        cat.sortOrder,
+        cat.createdAt.toIso8601String(),
+      ],
     );
   }
 
   bool deleteCategory(String categoryId) {
     final all = listCategories();
-    if (all.length <= 1) return false;
-    if (!all.any((c) => c.id == categoryId)) return false;
-    final target = all.firstWhere(
-      (c) => c.id != categoryId && c.id == 'cat_default',
-      orElse: () => all.firstWhere((c) => c.id != categoryId),
+    final removing = all.where((c) => c.id == categoryId).firstOrNull;
+    if (removing == null) return false;
+    final sameSpace = all
+        .where((c) => c.librarySpace == removing.librarySpace)
+        .toList(growable: false);
+    if (sameSpace.length <= 1) return false;
+    final preferredDefaultId =
+        removing.librarySpace == LibrarySpace.entertainment
+        ? defaultEntertainmentCategoryId
+        : defaultProfessionalCategoryId;
+    final target = sameSpace.firstWhere(
+      (c) => c.id != categoryId && c.id == preferredDefaultId,
+      orElse: () => sameSpace.firstWhere((c) => c.id != categoryId),
     );
     final now = DateTime.now().toUtc().toIso8601String();
     _db.execute('BEGIN');
@@ -446,10 +544,16 @@ ON CONFLICT(id) DO UPDATE SET
     }
   }
 
-  Map<String, int> countBooksByCategory() {
-    final rows = _db.select(
-      'SELECT category_id, COUNT(*) AS c FROM books GROUP BY category_id',
-    );
+  Map<String, int> countBooksByCategory({LibrarySpace? space}) {
+    final rows = space == null
+        ? _db.select(
+            'SELECT category_id, COUNT(*) AS c FROM books GROUP BY category_id',
+          )
+        : _db.select(
+            'SELECT category_id, COUNT(*) AS c FROM books '
+            'WHERE library_space = ? GROUP BY category_id',
+            [space.code],
+          );
     return {
       for (final r in rows)
         '${r['category_id'] ?? ''}': (r['c'] as num?)?.toInt() ?? 0,
@@ -457,26 +561,37 @@ ON CONFLICT(id) DO UPDATE SET
   }
 
   void updateBookCategory(String bookId, String categoryId) {
-    final exists = _db
-        .select('SELECT 1 FROM categories WHERE id = ? LIMIT 1', [categoryId])
-        .isNotEmpty;
-    if (!exists) {
+    final rows = _db.select(
+      'SELECT library_space FROM categories WHERE id = ? LIMIT 1',
+      [categoryId],
+    );
+    if (rows.isEmpty) {
       throw StateError('目标分类不存在：$categoryId');
     }
+    final targetSpace = '${rows.first['library_space'] ?? 'professional'}';
     _db.execute(
-      'UPDATE books SET category_id = ?, updated_at = ? WHERE id = ?',
-      [categoryId, DateTime.now().toUtc().toIso8601String(), bookId],
+      'UPDATE books SET category_id = ?, library_space = ?, updated_at = ? WHERE id = ?',
+      [categoryId, targetSpace, DateTime.now().toUtc().toIso8601String(), bookId],
     );
   }
 
   // ---- Books ----
-  List<PureBook> listBooks({String? categoryId}) {
-    final rows = categoryId == null || categoryId.isEmpty
-        ? _db.select('SELECT * FROM books ORDER BY updated_at DESC')
-        : _db.select(
-            'SELECT * FROM books WHERE category_id = ? ORDER BY updated_at DESC',
-            [categoryId],
-          );
+  List<PureBook> listBooks({String? categoryId, LibrarySpace? space}) {
+    final whereParts = <String>[];
+    final args = <Object?>[];
+    if (categoryId != null && categoryId.isNotEmpty) {
+      whereParts.add('category_id = ?');
+      args.add(categoryId);
+    }
+    if (space != null) {
+      whereParts.add('library_space = ?');
+      args.add(space.code);
+    }
+    final sql = whereParts.isEmpty
+        ? 'SELECT * FROM books ORDER BY updated_at DESC'
+        : 'SELECT * FROM books WHERE ${whereParts.join(' AND ')} '
+              'ORDER BY COALESCE(last_read_at, updated_at) DESC, updated_at DESC';
+    final rows = _db.select(sql, args);
     return rows.map((r) => PureBook.fromMap(r)).toList(growable: false);
   }
 
@@ -490,15 +605,20 @@ ON CONFLICT(id) DO UPDATE SET
     _db.execute(
       '''
 INSERT INTO books(
-  id, category_id, title, author, discipline, pdf_path, pdf_sha256, pdf_bytes,
+  id, category_id, title, author, discipline, library_space, book_format,
+  cover_path, pdf_path, pdf_sha256, pdf_bytes,
   total_pages, page_offset, substantive_pages, skipped_pages, indexed_at,
-  created_at, updated_at, last_read_page, last_read_chapter_id, last_read_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  created_at, updated_at, last_read_page, last_read_chapter_id,
+  last_read_progress, last_read_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   category_id = excluded.category_id,
   title = excluded.title,
   author = excluded.author,
   discipline = excluded.discipline,
+  library_space = excluded.library_space,
+  book_format = excluded.book_format,
+  cover_path = excluded.cover_path,
   pdf_path = excluded.pdf_path,
   pdf_sha256 = excluded.pdf_sha256,
   pdf_bytes = excluded.pdf_bytes,
@@ -510,6 +630,7 @@ ON CONFLICT(id) DO UPDATE SET
   updated_at = excluded.updated_at,
   last_read_page = excluded.last_read_page,
   last_read_chapter_id = excluded.last_read_chapter_id,
+  last_read_progress = excluded.last_read_progress,
   last_read_at = excluded.last_read_at
 ''',
       [
@@ -518,6 +639,9 @@ ON CONFLICT(id) DO UPDATE SET
         book.title,
         book.author,
         book.discipline,
+        book.librarySpace.code,
+        book.format.code,
+        book.coverPath,
         book.pdfPath,
         book.pdfSha256,
         book.pdfBytes,
@@ -530,16 +654,18 @@ ON CONFLICT(id) DO UPDATE SET
         book.updatedAt.toIso8601String(),
         book.lastReadPage < 1 ? 1 : book.lastReadPage,
         book.lastReadChapterId,
+        book.lastReadProgress.clamp(0.0, 1.0),
         book.lastReadAt?.toUtc().toIso8601String(),
       ],
     );
   }
 
-  /// 更新单本书的精确物理页码阅读进度，并同步刷新全局最近阅读元信息（驱动主页「继续阅读」胶囊）。
+  /// 更新单本书的精确物理页码/章节阅读进度，并同步刷新全局最近阅读元信息。
   void updateBookReadingProgress({
     required String bookId,
     required int physicalPage,
     String? chapterId,
+    double? readProgress,
     DateTime? readAt,
     bool updateGlobalLastActive = true,
   }) {
@@ -551,6 +677,9 @@ ON CONFLICT(id) DO UPDATE SET
               ? existing.totalPages
               : physicalPage);
     final ts = (readAt ?? DateTime.now()).toUtc();
+    final effectiveProgress = readProgress != null && readProgress.isFinite
+        ? readProgress.clamp(0.0, 1.0)
+        : existing.lastReadProgress;
 
     var effectiveChapterId = (chapterId ?? '').trim();
     if (effectiveChapterId.isEmpty) {
@@ -571,10 +700,17 @@ ON CONFLICT(id) DO UPDATE SET
 UPDATE books SET
   last_read_page = ?,
   last_read_chapter_id = ?,
+  last_read_progress = ?,
   last_read_at = ?
 WHERE id = ?
 ''',
-      [clampedPage, effectiveChapterId, ts.toIso8601String(), bookId],
+      [
+        clampedPage,
+        effectiveChapterId,
+        effectiveProgress,
+        ts.toIso8601String(),
+        bookId,
+      ],
     );
 
     if (updateGlobalLastActive) {
@@ -653,16 +789,182 @@ WHERE id = ?
     );
   }
 
+  /// 更新指定书籍的本地封面路径（传空串表示恢复默认封面），不影响正文、目录与阅读进度。
+  void updateBookCoverPath(String bookId, String coverPath) {
+    final exists = _db
+        .select('SELECT 1 FROM books WHERE id = ? LIMIT 1', [bookId])
+        .isNotEmpty;
+    if (!exists) {
+      throw StateError('书籍不存在：$bookId');
+    }
+    _db.execute(
+      'UPDATE books SET cover_path = ?, updated_at = ? WHERE id = ?',
+      [coverPath.trim(), DateTime.now().toUtc().toIso8601String(), bookId],
+    );
+  }
+
   void deleteBook(String bookId) {
     _db.execute('BEGIN');
     try {
       _db.execute('DELETE FROM paragraphs_fts WHERE book_id = ?', [bookId]);
+      _db.execute('DELETE FROM novel_chapters WHERE book_id = ?', [bookId]);
       _db.execute('DELETE FROM books WHERE id = ?', [bookId]);
       _db.execute('COMMIT');
     } catch (_) {
       _db.execute('ROLLBACK');
       rethrow;
     }
+  }
+
+  // ---- Novel Reflowable Chapters (Isolated from Academic FTS5) ----
+
+  /// 原子替换单本流式小说的书目、目录树与章节正文（绝不写入专业库 FTS5 索引）。
+  void replaceNovelContent({
+    required PureBook book,
+    required List<TocNode> tocNodes,
+    required List<NovelChapter> chapters,
+  }) {
+    final existing = getBook(book.id);
+    final effectiveBook =
+        (book.lastReadAt == null && existing?.lastReadAt != null)
+        ? book.copyWith(
+            lastReadPage: existing!.lastReadPage,
+            lastReadChapterId: existing.lastReadChapterId,
+            lastReadProgress: existing.lastReadProgress,
+            lastReadAt: existing.lastReadAt,
+          )
+        : book;
+    _db.execute('BEGIN');
+    try {
+      upsertBook(effectiveBook);
+      _db.execute('DELETE FROM paragraphs_fts WHERE book_id = ?', [book.id]);
+      _db.execute('DELETE FROM paragraphs WHERE book_id = ?', [book.id]);
+      _db.execute('DELETE FROM toc_nodes WHERE book_id = ?', [book.id]);
+      _db.execute('DELETE FROM novel_chapters WHERE book_id = ?', [book.id]);
+
+      final tocStmt = _db.prepare('''
+INSERT INTO toc_nodes(
+  id, book_id, parent_id, title, level, start_page, end_page, sort_order,
+  is_substantive, status, manual_status_override, next_review_at, review_stage,
+  summary_json, summary_model_id, summary_model_label, summary_updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+''');
+      try {
+        for (final node in tocNodes) {
+          tocStmt.execute([
+            node.id,
+            book.id,
+            node.parentId,
+            node.title,
+            node.level,
+            node.startPage,
+            node.endPage,
+            node.sortOrder,
+            node.isSubstantive ? 1 : 0,
+            node.status.code,
+            node.manualStatusOverride ? 1 : 0,
+            node.nextReviewAt?.toIso8601String(),
+            node.reviewStage,
+            jsonEncode(node.keyPoints.map((e) => e.toJson()).toList()),
+            node.summaryModelId,
+            node.summaryModelLabel,
+            node.summaryUpdatedAt?.toIso8601String(),
+          ]);
+        }
+      } finally {
+        tocStmt.dispose();
+      }
+
+      final chStmt = _db.prepare('''
+INSERT INTO novel_chapters(
+  book_id, chapter_index, toc_node_id, title, volume_title,
+  content, word_count, start_offset, end_offset, image_paths_json
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+''');
+      try {
+        for (final ch in chapters) {
+          chStmt.execute([
+            book.id,
+            ch.chapterIndex,
+            ch.tocNodeId,
+            ch.title,
+            ch.volumeTitle,
+            ch.content,
+            ch.wordCount,
+            ch.startOffset,
+            ch.endOffset,
+            jsonEncode(ch.imagePaths),
+          ]);
+        }
+      } finally {
+        chStmt.dispose();
+      }
+
+      _db.execute('COMMIT');
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  NovelChapter? getNovelChapter(String bookId, int chapterIndex) {
+    final rows = _db.select(
+      'SELECT * FROM novel_chapters WHERE book_id = ? AND chapter_index = ? LIMIT 1',
+      [bookId, chapterIndex],
+    );
+    if (rows.isEmpty) return null;
+    return NovelChapter.fromMap(rows.first);
+  }
+
+  NovelChapter? getNovelChapterByTocId(String bookId, String tocNodeId) {
+    final rows = _db.select(
+      'SELECT * FROM novel_chapters WHERE book_id = ? AND toc_node_id = ? LIMIT 1',
+      [bookId, tocNodeId],
+    );
+    if (rows.isEmpty) return null;
+    return NovelChapter.fromMap(rows.first);
+  }
+
+  int countNovelChapters(String bookId) {
+    final rows = _db.select(
+      'SELECT COUNT(*) AS c FROM novel_chapters WHERE book_id = ?',
+      [bookId],
+    );
+    return (rows.first['c'] as num?)?.toInt() ?? 0;
+  }
+
+  bool hasNovelChapters(String bookId) => countNovelChapters(bookId) > 0;
+
+  /// 读取章节元信息列表（不含正文，避免大书目录构建占内存）。
+  List<NovelChapter> listNovelChapterHeaders(String bookId) {
+    final rows = _db.select(
+      '''
+SELECT book_id, chapter_index, toc_node_id, title, volume_title,
+       '' AS content, word_count, start_offset, end_offset, '[]' AS image_paths_json
+FROM novel_chapters
+WHERE book_id = ?
+ORDER BY chapter_index ASC
+''',
+      [bookId],
+    );
+    return rows.map((r) => NovelChapter.fromMap(r)).toList(growable: false);
+  }
+
+  /// 按范围读取若干章正文（用于防剧透 AI 伴读上下文，仅取当前章及之前章节）。
+  List<NovelChapter> listNovelChaptersRange(
+    String bookId, {
+    required int fromIndex,
+    required int toIndex,
+  }) {
+    final rows = _db.select(
+      '''
+SELECT * FROM novel_chapters
+WHERE book_id = ? AND chapter_index >= ? AND chapter_index <= ?
+ORDER BY chapter_index ASC
+''',
+      [bookId, fromIndex, toIndex],
+    );
+    return rows.map((r) => NovelChapter.fromMap(r)).toList(growable: false);
   }
 
   // ---- TOC & Paragraphs Batch Indexing ----
@@ -677,6 +979,7 @@ WHERE id = ?
         ? book.copyWith(
             lastReadPage: existing!.lastReadPage,
             lastReadChapterId: existing.lastReadChapterId,
+            lastReadProgress: existing.lastReadProgress,
             lastReadAt: existing.lastReadAt,
           )
         : book;
@@ -1312,6 +1615,8 @@ WHERE id = ?
     if (bookId != null && bookId.isNotEmpty) {
       whereParts.add('p.book_id = ?');
       args.add(bookId);
+    } else {
+      whereParts.add("b.library_space = 'professional'");
     }
     if (filter != SearchFilterKind.all) {
       whereParts.add("instr(',' || p.tags || ',', ?) > 0");
@@ -1350,6 +1655,8 @@ LIMIT ?
       if (bookId != null && bookId.isNotEmpty) {
         fallbackWhere.add('p.book_id = ?');
         fallbackArgs.add(bookId);
+      } else {
+        fallbackWhere.add("b.library_space = 'professional'");
       }
       if (filter != SearchFilterKind.all) {
         fallbackWhere.add("instr(',' || p.tags || ',', ?) > 0");
@@ -2334,13 +2641,17 @@ ON CONFLICT(id) DO UPDATE SET
             ?.toInt() ??
         0;
 
-    final bookNorm = Map<String, dynamic>.from(book.toMap())..remove('pdfPath');
+    final bookNorm = Map<String, dynamic>.from(book.toMap())
+      ..remove('pdfPath')
+      ..remove('coverPath');
     final canonical = {
       'schema': 3,
       'category': {
         'id': cat.id,
         'name': cat.name,
         'discipline': cat.discipline,
+        if (cat.librarySpace != LibrarySpace.professional)
+          'librarySpace': cat.librarySpace.code,
         'sortOrder': cat.sortOrder,
       },
       'book': bookNorm,
@@ -2555,6 +2866,13 @@ ON CONFLICT(id) DO UPDATE SET
       discipline: primaryBook.discipline.isNotEmpty
           ? primaryBook.discipline
           : secondaryBook.discipline,
+      librarySpace: primaryBook.librarySpace,
+      format: primaryBook.format != BookFormat.pdf
+          ? primaryBook.format
+          : secondaryBook.format,
+      coverPath: localBook.coverPath.isNotEmpty
+          ? localBook.coverPath
+          : remoteBook.coverPath,
       pdfPath: effectivePdfPath,
       pdfSha256: primaryBook.pdfSha256.isNotEmpty
           ? primaryBook.pdfSha256
@@ -2590,6 +2908,9 @@ ON CONFLICT(id) DO UPDATE SET
       lastReadChapterId: useRemoteReadProgress
           ? remoteBook.lastReadChapterId
           : localBook.lastReadChapterId,
+      lastReadProgress: useRemoteReadProgress
+          ? remoteBook.lastReadProgress
+          : localBook.lastReadProgress,
       lastReadAt: useRemoteReadProgress ? remoteReadAt : localReadAt,
     );
 

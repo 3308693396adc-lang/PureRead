@@ -2,6 +2,292 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+/// 阅读库空间隔离：专业知识阅读库 vs 娱乐小说阅读库。
+enum LibrarySpace {
+  professional('professional', '专业阅读', '专业'),
+  entertainment('entertainment', '娱乐阅读', '娱乐');
+
+  const LibrarySpace(this.code, this.label, this.shortLabel);
+
+  final String code;
+  final String label;
+  final String shortLabel;
+
+  static LibrarySpace fromCode(String? code) {
+    final normalized = (code ?? '').trim().toLowerCase();
+    for (final s in values) {
+      if (s.code == normalized) return s;
+    }
+    return LibrarySpace.professional;
+  }
+}
+
+/// 电子书与小说文件格式支持（涵盖全部常见小说/电子书格式与专业 PDF）。
+enum BookFormat {
+  pdf('pdf', 'PDF', 'pdf', ['pdf']),
+  txt('txt', 'TXT', 'txt', ['txt', 'text']),
+  epub('epub', 'EPUB', 'epub', ['epub']),
+  mobi('mobi', 'MOBI', 'mobi', ['mobi', 'prc']),
+  azw3('azw3', 'AZW3', 'azw3', ['azw3', 'azw', 'kf8']),
+  fb2('fb2', 'FB2', 'fb2', ['fb2']),
+  markdown('markdown', 'MD', 'md', ['md', 'markdown']),
+  html('html', 'HTML', 'html', ['html', 'htm', 'xhtml']);
+
+  const BookFormat(
+    this.code,
+    this.badgeLabel,
+    this.primaryExtension,
+    this.extensions,
+  );
+
+  final String code;
+  final String badgeLabel;
+  final String primaryExtension;
+  final List<String> extensions;
+
+  bool get isPdf => this == BookFormat.pdf;
+  bool get isReflowable => this != BookFormat.pdf;
+
+  static const List<String> allNovelFileExtensions = [
+    'txt',
+    'epub',
+    'mobi',
+    'azw3',
+    'azw',
+    'prc',
+    'kf8',
+    'fb2',
+    'md',
+    'markdown',
+    'html',
+    'htm',
+    'pdf',
+  ];
+
+  static BookFormat fromCode(String? code, {String? fallbackPath}) {
+    final clean = (code ?? '').trim().toLowerCase();
+    if (clean.isNotEmpty) {
+      for (final f in values) {
+        if (f.code == clean || f.extensions.contains(clean)) return f;
+      }
+    }
+    if (fallbackPath != null && fallbackPath.trim().isNotEmpty) {
+      return fromFilePath(fallbackPath);
+    }
+    return BookFormat.pdf;
+  }
+
+  static BookFormat fromFilePath(String path) {
+    final lower = path.trim().toLowerCase();
+    final dot = lower.lastIndexOf('.');
+    if (dot < 0 || dot + 1 >= lower.length) return BookFormat.pdf;
+    final ext = lower.substring(dot + 1);
+    for (final f in values) {
+      if (f.extensions.contains(ext)) return f;
+    }
+    return BookFormat.pdf;
+  }
+}
+
+/// 流式小说阅读器纸面主题。
+enum NovelReaderTheme {
+  system('system', '跟随系统'),
+  paperWhite('paper_white', '素白'),
+  warmPaper('warm_paper', '护眼纸'),
+  deepNight('deep_night', '深夜墨');
+
+  const NovelReaderTheme(this.code, this.label);
+  final String code;
+  final String label;
+
+  static NovelReaderTheme fromCode(String? code) {
+    for (final t in values) {
+      if (t.code == code) return t;
+    }
+    return NovelReaderTheme.system;
+  }
+}
+
+/// 流式小说阅读器翻页模式。
+enum NovelPageTurnMode {
+  paged('paged', '仿真'),
+  slide('slide', '平移'),
+  scroll('scroll', '滚动');
+
+  const NovelPageTurnMode(this.code, this.label);
+  final String code;
+  final String label;
+
+  static NovelPageTurnMode fromCode(String? code) {
+    for (final m in values) {
+      if (m.code == code) return m;
+    }
+    return NovelPageTurnMode.paged;
+  }
+}
+
+/// 流式小说本地阅读排版偏好（单机持久化，极简实用）。
+@immutable
+class NovelReaderPrefs {
+  const NovelReaderPrefs({
+    this.fontSize = 18.0,
+    this.lineHeight = 1.75,
+    this.horizontalPadding = 22.0,
+    this.paragraphSpacing = 14.0,
+    this.theme = NovelReaderTheme.system,
+    this.pageTurnMode = NovelPageTurnMode.paged,
+  });
+
+  final double fontSize;
+  final double lineHeight;
+  final double horizontalPadding;
+  final double paragraphSpacing;
+  final NovelReaderTheme theme;
+  final NovelPageTurnMode pageTurnMode;
+
+  NovelReaderPrefs copyWith({
+    double? fontSize,
+    double? lineHeight,
+    double? horizontalPadding,
+    double? paragraphSpacing,
+    NovelReaderTheme? theme,
+    NovelPageTurnMode? pageTurnMode,
+  }) => NovelReaderPrefs(
+    fontSize: (fontSize ?? this.fontSize).clamp(13.0, 28.0),
+    lineHeight: (lineHeight ?? this.lineHeight).clamp(1.3, 2.4),
+    horizontalPadding: (horizontalPadding ?? this.horizontalPadding).clamp(
+      12.0,
+      48.0,
+    ),
+    paragraphSpacing: (paragraphSpacing ?? this.paragraphSpacing).clamp(
+      6.0,
+      28.0,
+    ),
+    theme: theme ?? this.theme,
+    pageTurnMode: pageTurnMode ?? this.pageTurnMode,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'fontSize': fontSize,
+    'lineHeight': lineHeight,
+    'horizontalPadding': horizontalPadding,
+    'paragraphSpacing': paragraphSpacing,
+    'theme': theme.code,
+    'pageTurnMode': pageTurnMode.code,
+  };
+
+  factory NovelReaderPrefs.fromJson(Map<String, dynamic>? m) {
+    if (m == null) return const NovelReaderPrefs();
+    return NovelReaderPrefs(
+      fontSize: ((m['fontSize'] as num?)?.toDouble() ?? 18.0).clamp(13.0, 28.0),
+      lineHeight: ((m['lineHeight'] as num?)?.toDouble() ?? 1.75).clamp(
+        1.3,
+        2.4,
+      ),
+      horizontalPadding: ((m['horizontalPadding'] as num?)?.toDouble() ?? 22.0)
+          .clamp(12.0, 48.0),
+      paragraphSpacing: ((m['paragraphSpacing'] as num?)?.toDouble() ?? 14.0)
+          .clamp(6.0, 28.0),
+      theme: NovelReaderTheme.fromCode('${m['theme'] ?? ''}'),
+      pageTurnMode: NovelPageTurnMode.fromCode('${m['pageTurnMode'] ?? ''}'),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NovelReaderPrefs &&
+          runtimeType == other.runtimeType &&
+          fontSize == other.fontSize &&
+          lineHeight == other.lineHeight &&
+          horizontalPadding == other.horizontalPadding &&
+          paragraphSpacing == other.paragraphSpacing &&
+          theme == other.theme &&
+          pageTurnMode == other.pageTurnMode;
+
+  @override
+  int get hashCode => Object.hash(
+    fontSize,
+    lineHeight,
+    horizontalPadding,
+    paragraphSpacing,
+    theme,
+    pageTurnMode,
+  );
+}
+
+/// 流式小说单章正文存储记录（与专业库 FTS5 索引彻底物理隔离，百万字整本小说毫秒加载）。
+@immutable
+class NovelChapter {
+  const NovelChapter({
+    required this.bookId,
+    required this.chapterIndex,
+    required this.tocNodeId,
+    required this.title,
+    this.volumeTitle = '',
+    required this.content,
+    this.wordCount = 0,
+    this.startOffset = 0,
+    this.endOffset = 0,
+    this.imagePaths = const [],
+  });
+
+  final String bookId;
+
+  /// 1-based 章节序号（与 `TocNode.startPage` 与 `PureBook.lastReadPage` 一一对应）。
+  final int chapterIndex;
+  final String tocNodeId;
+  final String title;
+  final String volumeTitle;
+  final String content;
+  final int wordCount;
+  final int startOffset;
+  final int endOffset;
+  final List<String> imagePaths;
+
+  Map<String, dynamic> toMap() => {
+    'bookId': bookId,
+    'chapterIndex': chapterIndex,
+    'tocNodeId': tocNodeId,
+    'title': title,
+    'volumeTitle': volumeTitle,
+    'content': content,
+    'wordCount': wordCount,
+    'startOffset': startOffset,
+    'endOffset': endOffset,
+    'imagePaths': imagePaths,
+  };
+
+  factory NovelChapter.fromMap(Map<String, Object?> map) {
+    var imgs = const <String>[];
+    final rawImgs = map['image_paths_json'] ?? map['imagePaths'];
+    if (rawImgs is String && rawImgs.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawImgs);
+        if (decoded is List) {
+          imgs = decoded.map((e) => '$e').where((s) => s.isNotEmpty).toList();
+        }
+      } catch (_) {}
+    } else if (rawImgs is List) {
+      imgs = rawImgs.map((e) => '$e').where((s) => s.isNotEmpty).toList();
+    }
+    return NovelChapter(
+      bookId: '${map['book_id'] ?? map['bookId'] ?? ''}',
+      chapterIndex:
+          ((map['chapter_index'] ?? map['chapterIndex']) as num?)?.toInt() ?? 1,
+      tocNodeId: '${map['toc_node_id'] ?? map['tocNodeId'] ?? ''}',
+      title: '${map['title'] ?? ''}',
+      volumeTitle: '${map['volume_title'] ?? map['volumeTitle'] ?? ''}',
+      content: '${map['content'] ?? ''}',
+      wordCount: ((map['word_count'] ?? map['wordCount']) as num?)?.toInt() ?? 0,
+      startOffset:
+          ((map['start_offset'] ?? map['startOffset']) as num?)?.toInt() ?? 0,
+      endOffset: ((map['end_offset'] ?? map['endOffset']) as num?)?.toInt() ?? 0,
+      imagePaths: imgs,
+    );
+  }
+}
+
 /// Academic study verification status — strictly rigorous, zero gamification.
 enum ChapterStatus {
   unstudied('unstudied', '未阅'),
@@ -101,6 +387,7 @@ class LibraryCategory {
     required this.id,
     required this.name,
     this.discipline = '通用学术',
+    this.librarySpace = LibrarySpace.professional,
     this.sortOrder = 0,
     required this.createdAt,
   });
@@ -108,6 +395,7 @@ class LibraryCategory {
   final String id;
   final String name;
   final String discipline;
+  final LibrarySpace librarySpace;
   final int sortOrder;
   final DateTime createdAt;
 
@@ -115,6 +403,8 @@ class LibraryCategory {
     'id': id,
     'name': name,
     'discipline': discipline,
+    if (librarySpace != LibrarySpace.professional)
+      'librarySpace': librarySpace.code,
     'sortOrder': sortOrder,
     'createdAt': createdAt.toIso8601String(),
   };
@@ -123,6 +413,9 @@ class LibraryCategory {
     id: '${map['id'] ?? ''}',
     name: '${map['name'] ?? ''}',
     discipline: '${map['discipline'] ?? '通用学术'}',
+    librarySpace: LibrarySpace.fromCode(
+      '${map['library_space'] ?? map['librarySpace'] ?? ''}',
+    ),
     sortOrder: ((map['sort_order'] ?? map['sortOrder']) as num?)?.toInt() ?? 0,
     createdAt: DateTime.tryParse('${map['created_at'] ?? map['createdAt'] ?? ''}') ??
         DateTime.now().toUtc(),
@@ -137,6 +430,9 @@ class PureBook {
     required this.title,
     this.author = '',
     this.discipline = '通用学术',
+    this.librarySpace = LibrarySpace.professional,
+    this.format = BookFormat.pdf,
+    this.coverPath = '',
     required this.pdfPath,
     this.pdfSha256 = '',
     this.pdfBytes = 0,
@@ -149,6 +445,7 @@ class PureBook {
     required this.updatedAt,
     this.lastReadPage = 1,
     this.lastReadChapterId = '',
+    this.lastReadProgress = 0.0,
     this.lastReadAt,
   });
 
@@ -157,6 +454,9 @@ class PureBook {
   final String title;
   final String author;
   final String discipline;
+  final LibrarySpace librarySpace;
+  final BookFormat format;
+  final String coverPath;
   final String pdfPath;
   final String pdfSha256;
   final int pdfBytes;
@@ -171,11 +471,27 @@ class PureBook {
   final DateTime updatedAt;
   final int lastReadPage;
   final String lastReadChapterId;
+
+  /// 流式小说的章内阅读进度比例（`0.0..1.0`）；PDF 书本默认 0.0。
+  final double lastReadProgress;
   final DateTime? lastReadAt;
+
+  String get sourcePath => pdfPath;
+  bool get isPdf => format.isPdf;
+  bool get isReflowable => format.isReflowable;
+  bool get isEntertainment => librarySpace == LibrarySpace.entertainment;
+  bool get isProfessional => librarySpace == LibrarySpace.professional;
+
+  /// 远端网盘/PureCloud 中该书的原文件名（PDF 保持 `book.pdf` 100% 兼容既有契约）。
+  String get remoteSourceFileName =>
+      format == BookFormat.pdf ? 'book.pdf' : 'book.${format.primaryExtension}';
 
   int toLogicalPage(int physicalPage) => physicalPage - pageOffset;
 
   String formatPageLabel(int physicalPage) {
+    if (isReflowable) {
+      return '第 $physicalPage 章';
+    }
     final logical = toLogicalPage(physicalPage);
     if (pageOffset == 0 || logical <= 0) {
       return 'P.$physicalPage';
@@ -183,11 +499,25 @@ class PureBook {
     return 'P.$logical (物理 $physicalPage)';
   }
 
+  /// 全书综合阅读进度百分比（0.0..1.0）。
+  double get overallProgressRatio {
+    if (totalPages <= 0) return 0.0;
+    if (isReflowable) {
+      final idx = (lastReadPage - 1).clamp(0, totalPages - 1);
+      final inChapter = lastReadProgress.clamp(0.0, 1.0);
+      return ((idx + inChapter) / totalPages).clamp(0.0, 1.0);
+    }
+    return (lastReadPage / totalPages).clamp(0.0, 1.0);
+  }
+
   PureBook copyWith({
     String? categoryId,
     String? title,
     String? author,
     String? discipline,
+    LibrarySpace? librarySpace,
+    BookFormat? format,
+    String? coverPath,
     String? pdfPath,
     String? pdfSha256,
     int? pdfBytes,
@@ -200,6 +530,7 @@ class PureBook {
     DateTime? updatedAt,
     int? lastReadPage,
     String? lastReadChapterId,
+    double? lastReadProgress,
     DateTime? lastReadAt,
   }) => PureBook(
     id: id,
@@ -207,6 +538,9 @@ class PureBook {
     title: title ?? this.title,
     author: author ?? this.author,
     discipline: discipline ?? this.discipline,
+    librarySpace: librarySpace ?? this.librarySpace,
+    format: format ?? this.format,
+    coverPath: coverPath ?? this.coverPath,
     pdfPath: pdfPath ?? this.pdfPath,
     pdfSha256: pdfSha256 ?? this.pdfSha256,
     pdfBytes: pdfBytes ?? this.pdfBytes,
@@ -219,6 +553,7 @@ class PureBook {
     updatedAt: updatedAt ?? this.updatedAt,
     lastReadPage: lastReadPage ?? this.lastReadPage,
     lastReadChapterId: lastReadChapterId ?? this.lastReadChapterId,
+    lastReadProgress: lastReadProgress ?? this.lastReadProgress,
     lastReadAt: lastReadAt ?? this.lastReadAt,
   );
 
@@ -228,6 +563,10 @@ class PureBook {
     'title': title,
     'author': author,
     'discipline': discipline,
+    if (librarySpace != LibrarySpace.professional)
+      'librarySpace': librarySpace.code,
+    if (format != BookFormat.pdf) 'bookFormat': format.code,
+    if (coverPath.isNotEmpty) 'coverPath': coverPath,
     'pdfPath': pdfPath,
     'pdfSha256': pdfSha256,
     'pdfBytes': pdfBytes,
@@ -240,19 +579,31 @@ class PureBook {
     'updatedAt': updatedAt.toIso8601String(),
     'lastReadPage': lastReadPage,
     'lastReadChapterId': lastReadChapterId,
+    if (lastReadProgress > 0) 'lastReadProgress': lastReadProgress,
     'lastReadAt': lastReadAt?.toIso8601String(),
   };
 
   factory PureBook.fromMap(Map<String, Object?> map) {
     final rawReadPage =
         ((map['last_read_page'] ?? map['lastReadPage']) as num?)?.toInt() ?? 1;
+    final rawPath = '${map['pdf_path'] ?? map['pdfPath'] ?? ''}';
+    final rawFmt = '${map['book_format'] ?? map['bookFormat'] ?? ''}';
+    final rawProgress =
+        ((map['last_read_progress'] ?? map['lastReadProgress']) as num?)
+            ?.toDouble() ??
+        0.0;
     return PureBook(
       id: '${map['id'] ?? ''}',
       categoryId: '${map['category_id'] ?? map['categoryId'] ?? ''}',
       title: '${map['title'] ?? ''}',
       author: '${map['author'] ?? ''}',
       discipline: '${map['discipline'] ?? '通用学术'}',
-      pdfPath: '${map['pdf_path'] ?? map['pdfPath'] ?? ''}',
+      librarySpace: LibrarySpace.fromCode(
+        '${map['library_space'] ?? map['librarySpace'] ?? ''}',
+      ),
+      format: BookFormat.fromCode(rawFmt, fallbackPath: rawPath),
+      coverPath: '${map['cover_path'] ?? map['coverPath'] ?? ''}',
+      pdfPath: rawPath,
       pdfSha256: '${map['pdf_sha256'] ?? map['pdfSha256'] ?? ''}',
       pdfBytes: ((map['pdf_bytes'] ?? map['pdfBytes']) as num?)?.toInt() ?? 0,
       totalPages:
@@ -277,6 +628,9 @@ class PureBook {
       lastReadPage: rawReadPage < 1 ? 1 : rawReadPage,
       lastReadChapterId:
           '${map['last_read_chapter_id'] ?? map['lastReadChapterId'] ?? ''}',
+      lastReadProgress: rawProgress.isFinite
+          ? rawProgress.clamp(0.0, 1.0)
+          : 0.0,
       lastReadAt: DateTime.tryParse(
         '${map['last_read_at'] ?? map['lastReadAt'] ?? ''}',
       ),

@@ -26,8 +26,11 @@ class RemoteManifestBook {
     required this.extractedChapterCount,
     required this.keyPointCount,
     required this.knowledgeFileName,
+    this.librarySpace = LibrarySpace.professional,
+    this.bookFormat = BookFormat.pdf,
     this.lastReadPage = 1,
     this.lastReadChapterId = '',
+    this.lastReadProgress = 0.0,
     this.lastReadAt,
     this.logicalMetaPath = '',
     this.logicalPdfPath = '',
@@ -46,11 +49,18 @@ class RemoteManifestBook {
   final int extractedChapterCount;
   final int keyPointCount;
   final String knowledgeFileName;
+  final LibrarySpace librarySpace;
+  final BookFormat bookFormat;
   final int lastReadPage;
   final String lastReadChapterId;
+  final double lastReadProgress;
   final DateTime? lastReadAt;
   final String logicalMetaPath;
   final String logicalPdfPath;
+
+  String get remoteSourceFileName => bookFormat == BookFormat.pdf
+      ? 'book.pdf'
+      : 'book.${bookFormat.primaryExtension}';
 
   RemoteManifestBook copyWith({
     bool? hasRemotePdf,
@@ -74,15 +84,18 @@ class RemoteManifestBook {
       extractedChapterCount: extractedChapterCount,
       keyPointCount: keyPointCount,
       knowledgeFileName: knowledgeFileName,
+      librarySpace: librarySpace,
+      bookFormat: bookFormat,
       lastReadPage: lastReadPage,
       lastReadChapterId: lastReadChapterId,
+      lastReadProgress: lastReadProgress,
       lastReadAt: lastReadAt,
       logicalMetaPath: logicalMetaPath.isNotEmpty
           ? logicalMetaPath
           : 'books/$bookId/meta.json',
       logicalPdfPath:
           logicalPdfPath ??
-          (nextHasPdf ? 'books/$bookId/book.pdf' : ''),
+          (nextHasPdf ? 'books/$bookId/$remoteSourceFileName' : ''),
     );
   }
 
@@ -100,8 +113,12 @@ class RemoteManifestBook {
     'extractedChapterCount': extractedChapterCount,
     'keyPointCount': keyPointCount,
     'knowledgeFileName': knowledgeFileName,
+    if (librarySpace != LibrarySpace.professional)
+      'librarySpace': librarySpace.code,
+    if (bookFormat != BookFormat.pdf) 'bookFormat': bookFormat.code,
     'lastReadPage': lastReadPage,
     if (lastReadChapterId.isNotEmpty) 'lastReadChapterId': lastReadChapterId,
+    if (lastReadProgress > 0) 'lastReadProgress': lastReadProgress,
     if (lastReadAt != null) 'lastReadAt': lastReadAt!.toUtc().toIso8601String(),
     'logicalMetaPath': logicalMetaPath.isNotEmpty
         ? logicalMetaPath
@@ -109,7 +126,7 @@ class RemoteManifestBook {
     if (hasRemotePdf)
       'logicalPdfPath': logicalPdfPath.isNotEmpty
           ? logicalPdfPath
-          : 'books/$bookId/book.pdf',
+          : 'books/$bookId/$remoteSourceFileName',
   };
 
   factory RemoteManifestBook.fromJson(Map<String, dynamic> m) {
@@ -123,6 +140,14 @@ class RemoteManifestBook {
     final hasPdf = m['hasRemotePdf'] == true;
     final rawMetaPath = '${m['logicalMetaPath'] ?? ''}'.trim();
     final rawPdfPath = '${m['logicalPdfPath'] ?? ''}'.trim();
+    final fmt = BookFormat.fromCode(
+      '${m['bookFormat'] ?? ''}',
+      fallbackPath: rawPdfPath,
+    );
+    final defaultFileName = fmt == BookFormat.pdf
+        ? 'book.pdf'
+        : 'book.${fmt.primaryExtension}';
+    final rawProgress = (m['lastReadProgress'] as num?)?.toDouble() ?? 0.0;
     return RemoteManifestBook(
       bookId: parsedId,
       title: '${m['title'] ?? ''}',
@@ -137,20 +162,27 @@ class RemoteManifestBook {
       extractedChapterCount: (m['extractedChapterCount'] as num?)?.toInt() ?? 0,
       keyPointCount: (m['keyPointCount'] as num?)?.toInt() ?? 0,
       knowledgeFileName: '${m['knowledgeFileName'] ?? ''}',
+      librarySpace: LibrarySpace.fromCode('${m['librarySpace'] ?? ''}'),
+      bookFormat: fmt,
       lastReadPage: rawPage < 1 ? 1 : rawPage,
       lastReadChapterId: '${m['lastReadChapterId'] ?? ''}',
+      lastReadProgress: rawProgress.isFinite
+          ? rawProgress.clamp(0.0, 1.0)
+          : 0.0,
       lastReadAt: DateTime.tryParse('${m['lastReadAt'] ?? ''}')?.toUtc(),
       logicalMetaPath: rawMetaPath.isNotEmpty
           ? rawMetaPath
           : (parsedId.isNotEmpty ? 'books/$parsedId/meta.json' : ''),
       logicalPdfPath: rawPdfPath.isNotEmpty
           ? rawPdfPath
-          : (hasPdf && parsedId.isNotEmpty ? 'books/$parsedId/book.pdf' : ''),
+          : (hasPdf && parsedId.isNotEmpty
+                ? 'books/$parsedId/$defaultFileName'
+                : ''),
     );
   }
 }
 
-/// 待后台慢车道异步执行的原书 PDF 传输任务（与秒级元数据快车道彻底解耦）。
+/// 待后台慢车道异步执行的原书文件传输任务（与秒级元数据快车道彻底解耦）。
 enum PendingPdfTransferDirection { upload, download }
 
 class PendingPdfTransfer {
@@ -164,6 +196,7 @@ class PendingPdfTransfer {
     this.remoteBookFolderId = '',
     this.remotePdfFileId = '',
     this.allowLargePdfUpload = false,
+    this.sourceFileName = 'book.pdf',
   });
 
   final PendingPdfTransferDirection direction;
@@ -175,6 +208,7 @@ class PendingPdfTransfer {
   final String remoteBookFolderId;
   final String remotePdfFileId;
   final bool allowLargePdfUpload;
+  final String sourceFileName;
 }
 
 /// 远端 `manifest.json` 完整结构。
@@ -986,10 +1020,11 @@ class CloudSyncEngine {
 
         var effectivePdfPath = localBook.pdfPath;
         if (needDownloadPdf && remoteBookFolder != null) {
+          final targetFileName = remoteMeta.remoteSourceFileName;
           final remotePdf = await _pickNewestFile(
             client,
             remoteFiles,
-            'book.pdf',
+            targetFileName,
             cleanupDuplicates: allowDuplicateCleanup,
           );
           if (remotePdf != null) {
@@ -1005,6 +1040,7 @@ class CloudSyncEngine {
                   pdfSha256: remoteMeta.pdfSha256,
                   remoteBookFolderId: remoteBookFolder.id,
                   remotePdfFileId: remotePdf.id,
+                  sourceFileName: targetFileName,
                 ),
               );
             } else {
@@ -1013,6 +1049,7 @@ class CloudSyncEngine {
                 remotePdfFileId: remotePdf.id,
                 bookId: bookId,
                 expectedSha256: remoteMeta.pdfSha256,
+                sourceFileName: targetFileName,
               );
             }
           }
@@ -1298,7 +1335,7 @@ class CloudSyncEngine {
       final found = await _pickNewestFile(
         client,
         files,
-        'book.pdf',
+        task.sourceFileName,
         cleanupDuplicates: false,
       );
       remotePdfId = found?.id ?? '';
@@ -1310,6 +1347,7 @@ class CloudSyncEngine {
       remotePdfFileId: remotePdfId,
       bookId: task.bookId,
       expectedSha256: task.pdfSha256,
+      sourceFileName: task.sourceFileName,
       onProgress: onProgress,
     );
     db.updateBookPdfLocation(
@@ -1345,7 +1383,7 @@ class CloudSyncEngine {
       final found = await _pickNewestFile(
         client,
         files,
-        'book.pdf',
+        task.sourceFileName,
         cleanupDuplicates: true,
       );
       existingPdfId = found?.id ?? '';
@@ -1354,9 +1392,9 @@ class CloudSyncEngine {
     try {
       await client.uploadFile(
         parentId: task.remoteBookFolderId,
-        fileName: 'book.pdf',
+        fileName: task.sourceFileName,
         file: localPdf,
-        mimeType: 'application/pdf',
+        mimeType: _mimeTypeForSourceFile(task.sourceFileName),
         existingFileId: existingPdfId.isEmpty ? null : existingPdfId,
         onProgress: onProgress,
       );
@@ -1413,7 +1451,8 @@ class CloudSyncEngine {
           pdfBytes: entry.value.pdfBytes > 0
               ? entry.value.pdfBytes
               : existing.pdfBytes,
-          logicalPdfPath: 'books/${entry.key}/book.pdf',
+          logicalPdfPath:
+              'books/${entry.key}/${existing.remoteSourceFileName}',
         );
         changed = true;
       }
@@ -1502,10 +1541,11 @@ class CloudSyncEngine {
       'knowledge.md',
       cleanupDuplicates: true,
     );
+    final sourceFileName = book.remoteSourceFileName;
     final remotePdfEntry = await _pickNewestFile(
       client,
       existingFiles,
-      'book.pdf',
+      sourceFileName,
       cleanupDuplicates: true,
     );
 
@@ -1555,17 +1595,18 @@ class CloudSyncEngine {
                     remoteBookFolderId: bookFolder.id,
                     remotePdfFileId: remotePdfEntry?.id ?? '',
                     allowLargePdfUpload: allowLargePdfUpload,
+                    sourceFileName: sourceFileName,
                   ),
                 );
-                // 原书 PDF 尚在后台慢车道队列中，先保留云端当前真实可用状态，待上传完毕后再标记 true
+                // 原书文件尚在后台慢车道队列中，先保留云端当前真实可用状态，待上传完毕后再标记 true
                 hasRemotePdf = existingRemoteMeta?.hasRemotePdf ?? false;
               } else {
                 try {
                   await client.uploadFile(
                     parentId: bookFolder.id,
-                    fileName: 'book.pdf',
+                    fileName: sourceFileName,
                     file: localPdf,
-                    mimeType: 'application/pdf',
+                    mimeType: _mimeTypeForSourceFile(sourceFileName),
                     existingFileId: remotePdfEntry?.id,
                   );
                   hasRemotePdf = true;
@@ -1590,6 +1631,7 @@ class CloudSyncEngine {
       if (effectiveBytes > 0) bMap['pdfBytes'] = effectiveBytes;
       // 清除设备绝对路径，避免泄露本地用户名目录或单机私有挂载点
       bMap['pdfPath'] = '';
+      bMap.remove('coverPath');
       bundle['book'] = bMap;
     }
     final metaBytes = utf8.encode(jsonEncode(bundle));
@@ -1601,40 +1643,41 @@ class CloudSyncEngine {
       existingFileId: metaExisting?.id,
     );
 
-    // 3. 同步人类可读的章节与知识点 Markdown 笔记
-    final mdText = KnowledgeMarkdownExporter.renderBookKnowledgeMarkdown(
-      db: db,
-      bookId: book.id,
-    );
-    final mdBytes = utf8.encode(mdText);
-    await client.uploadBytes(
-      parentId: bookFolder.id,
-      fileName: 'knowledge.md',
-      bytes: mdBytes,
-      mimeType: 'text/markdown',
-      existingFileId: knowledgeExisting?.id,
-    );
+    // 3. 专业库书籍同步人类可读的章节与知识点 Markdown 笔记；娱乐阅读库不污染 `知识点/` 目录
+    var readableMdName = '';
+    if (book.isProfessional) {
+      final mdText = KnowledgeMarkdownExporter.renderBookKnowledgeMarkdown(
+        db: db,
+        bookId: book.id,
+      );
+      final mdBytes = utf8.encode(mdText);
+      await client.uploadBytes(
+        parentId: bookFolder.id,
+        fileName: 'knowledge.md',
+        bytes: mdBytes,
+        mimeType: 'text/markdown',
+        existingFileId: knowledgeExisting?.id,
+      );
 
-    final readableMdName = KnowledgeMarkdownExporter.buildReadableFileName(
-      book,
-    );
-    final oldMdName = existingRemoteMeta?.knowledgeFileName ?? '';
-    if (oldMdName.isNotEmpty && oldMdName != readableMdName) {
-      final oldEntry = remoteKnowledgeByName.remove(oldMdName);
-      if (oldEntry != null) {
-        try {
-          await client.deleteEntry(oldEntry.id);
-        } catch (_) {}
+      readableMdName = KnowledgeMarkdownExporter.buildReadableFileName(book);
+      final oldMdName = existingRemoteMeta?.knowledgeFileName ?? '';
+      if (oldMdName.isNotEmpty && oldMdName != readableMdName) {
+        final oldEntry = remoteKnowledgeByName.remove(oldMdName);
+        if (oldEntry != null) {
+          try {
+            await client.deleteEntry(oldEntry.id);
+          } catch (_) {}
+        }
       }
+      final uploadedMd = await client.uploadBytes(
+        parentId: knowledgeDirId,
+        fileName: readableMdName,
+        bytes: mdBytes,
+        mimeType: 'text/markdown',
+        existingFileId: remoteKnowledgeByName[readableMdName]?.id,
+      );
+      remoteKnowledgeByName[readableMdName] = uploadedMd;
     }
-    final uploadedMd = await client.uploadBytes(
-      parentId: knowledgeDirId,
-      fileName: readableMdName,
-      bytes: mdBytes,
-      mimeType: 'text/markdown',
-      existingFileId: remoteKnowledgeByName[readableMdName]?.id,
-    );
-    remoteKnowledgeByName[readableMdName] = uploadedMd;
 
     final freshBook = db.getBook(book.id) ?? book;
     final tocs = db.listTocNodes(book.id, substantiveOnly: true);
@@ -1656,11 +1699,16 @@ class CloudSyncEngine {
         extractedChapterCount: extractedCount,
         keyPointCount: kpCount,
         knowledgeFileName: readableMdName,
+        librarySpace: freshBook.librarySpace,
+        bookFormat: freshBook.format,
         lastReadPage: freshBook.lastReadPage,
         lastReadChapterId: freshBook.lastReadChapterId,
+        lastReadProgress: freshBook.lastReadProgress,
         lastReadAt: freshBook.lastReadAt?.toUtc(),
         logicalMetaPath: 'books/${freshBook.id}/meta.json',
-        logicalPdfPath: hasRemotePdf ? 'books/${freshBook.id}/book.pdf' : '',
+        logicalPdfPath: hasRemotePdf
+            ? 'books/${freshBook.id}/${freshBook.remoteSourceFileName}'
+            : '',
       ),
       skippedLargePdf: skippedLargePdf,
     );
@@ -1693,10 +1741,11 @@ class CloudSyncEngine {
 
     var localPdfPath = '';
     if (syncPdfFiles) {
+      final targetFileName = remoteMeta.remoteSourceFileName;
       final pdfFile = await _pickNewestFile(
         client,
         files,
-        'book.pdf',
+        targetFileName,
         cleanupDuplicates: false,
       );
       if (pdfFile != null) {
@@ -1712,6 +1761,7 @@ class CloudSyncEngine {
               pdfSha256: remoteMeta.pdfSha256,
               remoteBookFolderId: remoteBookFolder.id,
               remotePdfFileId: pdfFile.id,
+              sourceFileName: targetFileName,
             ),
           );
         } else {
@@ -1721,6 +1771,7 @@ class CloudSyncEngine {
             remotePdfFileId: pdfFile.id,
             bookId: bookId,
             expectedSha256: remoteMeta.pdfSha256,
+            sourceFileName: targetFileName,
           );
         }
       }
@@ -1730,15 +1781,31 @@ class CloudSyncEngine {
     return true;
   }
 
+  static String _mimeTypeForSourceFile(String fileName) {
+    final lower = fileName.toLowerCase();
+    if (lower.endsWith('.pdf')) return 'application/pdf';
+    if (lower.endsWith('.epub')) return 'application/epub+zip';
+    if (lower.endsWith('.txt')) return 'text/plain; charset=utf-8';
+    if (lower.endsWith('.md')) return 'text/markdown; charset=utf-8';
+    if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+      return 'text/html; charset=utf-8';
+    }
+    return 'application/octet-stream';
+  }
+
   Future<String> _downloadBookPdf({
     required CloudDriveClient client,
     required String remotePdfFileId,
     required String bookId,
     required String expectedSha256,
+    String sourceFileName = 'book.pdf',
     void Function(int received, int total)? onProgress,
   }) async {
     await booksStorageDir.create(recursive: true);
-    final dest = File(p.join(booksStorageDir.path, '$bookId.pdf'));
+    final ext = p.extension(sourceFileName).isNotEmpty
+        ? p.extension(sourceFileName)
+        : '.pdf';
+    final dest = File(p.join(booksStorageDir.path, '$bookId$ext'));
     await client.downloadToFile(remotePdfFileId, dest, onProgress: onProgress);
     if (expectedSha256.isNotEmpty) {
       final actual = await _computeCachedFileSha256(dest);

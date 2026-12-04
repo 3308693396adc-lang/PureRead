@@ -540,7 +540,9 @@ void main() {
       await tester.pumpWidget(PureReadApp(controller: controller));
       await tester.pumpAndSettle();
 
-      // 1) 主页挂载态：通过 + -> 书本 附着该书，验证实时重命名时胶囊与 PDF Tab 同步刷新
+      // 1) 从主页右上角 AI 小圆圈进入对话工作台，通过 + -> 书本 附着该书，验证实时重命名时胶囊与 PDF Tab 同步刷新
+      await tester.tap(find.byKey(const ValueKey('btn-open-ai')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('btn-composer-attach')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('attach-option-book')));
@@ -663,12 +665,12 @@ void main() {
         findsOneWidget,
       );
 
-      // 5) 切回主页并创建一个关联该书的项目 -> 验证 PDF Tab 标题与已引用书本胶囊全同步为最新书名
+      // 5) 切回 AI 助手工作台并创建一个关联该书的项目 -> 验证 PDF Tab 标题与已引用书本胶囊全同步为最新书名
       controller.createChatProject(
         name: '内科学复习项目',
         bookIds: const ['bk_rename_e2e'],
       );
-      controller.setTopNavIndex(0);
+      controller.openAiWorkbench();
       await tester.pumpAndSettle();
 
       expect(
@@ -1978,9 +1980,7 @@ void main() {
       await tester.pumpWidget(PureReadApp(controller: controller));
       await tester.pumpAndSettle();
 
-      // 1) 从主页进入文库 -> 分类 -> 书本目录 -> 点击第一章「提整章 (3 节)」
-      await tester.tap(find.byKey(const ValueKey('btn-open-library')));
-      await tester.pumpAndSettle();
+      // 1) 启动直达专业库首页 -> 分类 -> 书本目录 -> 点击第一章「提整章 (3 节)」
       await tester.tap(find.byKey(const ValueKey('category-card-cat_default')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('book-card-bk_bg_extract')));
@@ -1999,7 +1999,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 250));
       }
 
-      // 2) 在第 1 节仍在请求中时，连续点击返回退回书架 -> 分类 -> 主页（LibraryPage 彻底 dispose）
+      // 2) 在第 1 节仍在请求中时，退回书架 -> 分类主页 -> 切入 AI 助手页（LibraryPage 彻底 dispose）
       await tester.tap(find.byKey(const ValueKey('btn-library-back')));
       await pumpTransition();
       // 书架页仍显示「后台提炼中」徽标与顶部进度横幅
@@ -2014,7 +2014,7 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey('btn-library-back')));
       await pumpTransition();
-      await tester.tap(find.byKey(const ValueKey('btn-library-back')));
+      await tester.tap(find.byKey(const ValueKey('btn-open-ai')));
       await pumpTransition();
 
       // 已回到主页，LibraryPage 已彻底卸载，但后台提炼绝不中断！
@@ -2074,12 +2074,12 @@ void main() {
       await tester.tap(find.byKey(ValueKey('btn-distill-kp-${ch2.id}')));
       await _pumpUntil(tester, () async => gates.length == 1);
 
-      // 返回主页 -> 点击主页顶栏「提炼中」胶囊直达《内科护理学 第七版》目录
+      // 返回分类主页 -> 切入 AI 助手页 -> 点击顶栏「提炼中」胶囊直达《内科护理学 第七版》目录
       await tester.tap(find.byKey(const ValueKey('btn-library-back')));
       await pumpTransition();
       await tester.tap(find.byKey(const ValueKey('btn-library-back')));
       await pumpTransition();
-      await tester.tap(find.byKey(const ValueKey('btn-library-back')));
+      await tester.tap(find.byKey(const ValueKey('btn-open-ai')));
       await pumpTransition();
       expect(find.byKey(const ValueKey('page-library')), findsNothing);
       expect(

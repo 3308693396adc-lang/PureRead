@@ -13,6 +13,7 @@ import '../sync/cloud/cloud_drive_models.dart';
 import '../sync/prpak_codec.dart';
 import '../theme/pureread_theme.dart';
 import 'chapter_check_panel.dart';
+import 'library_space_switcher.dart';
 import 'liquid_glass.dart';
 import 'motion_primitives.dart';
 import 'pdf_evidence_viewer.dart';
@@ -36,19 +37,27 @@ class TocTreeItem {
 }
 
 /// 轻量文库回退调度器：供 [PureReadShell] 在不使用 GlobalKey 的前提下，
-/// 安全触发当前挂载中的 [LibraryPage] 执行逐级回退。
+/// 安全触发当前挂载中的 [LibraryPage] 执行逐级回退，并查询是否存在子层级。
 class LibraryBackDispatcher {
   bool Function()? _handler;
+  bool Function()? _canBackQuery;
 
-  void attach(bool Function() handler) {
+  void attach(
+    bool Function() handler, {
+    bool Function()? canBackQuery,
+  }) {
     _handler = handler;
+    _canBackQuery = canBackQuery;
   }
 
   void detach(bool Function() handler) {
     if (_handler == handler) {
       _handler = null;
+      _canBackQuery = null;
     }
   }
+
+  bool get canNavigateBack => _canBackQuery?.call() ?? false;
 
   bool dispatchBack() => _handler?.call() ?? false;
 }
@@ -67,6 +76,8 @@ class LibraryPage extends StatefulWidget {
     this.initialPage,
     this.onReturnToPreviousView,
     this.onOpenSettings,
+    this.onSwitchSpace,
+    this.onOpenAi,
     this.enteredFromExternalJump = false,
     this.manageSystemBack = true,
     this.backDispatcher,
@@ -80,8 +91,14 @@ class LibraryPage extends StatefulWidget {
   /// 在书架根页点击返回，或从主工作台直跳阅读页点击返回时触发。
   final VoidCallback? onReturnToPreviousView;
 
-  /// 可选跳转至设置页（用于在文库一键触发网盘同步但尚未配置网盘时直达配置）。
+  /// 可选跳转至设置页（用于在文库一键触发网盘同步但尚未配置网盘时直达配置，及主页右上角设置小圆圈）。
   final VoidCallback? onOpenSettings;
+
+  /// 当作为双阅读库主页承载时传入：顶栏左侧展示「专业 / 娱乐」液态玻璃切换胶囊。
+  final ValueChanged<LibrarySpace>? onSwitchSpace;
+
+  /// 当作为双阅读库主页承载时传入：顶栏右上角展示「AI 助手」透明玻璃小圆圈。
+  final VoidCallback? onOpenAi;
 
   /// 是否由检索工作台直接跳转进入某本书/章节；为 true 时在阅读页点击返回可直接回到原视图。
   final bool enteredFromExternalJump;
@@ -154,7 +171,10 @@ class LibraryPageState extends State<LibraryPage> {
       initialPhysicalPage: widget.initialPage ?? 1,
     );
     _pdfReaderCtrl.addListener(_onPdfReaderChanged);
-    widget.backDispatcher?.attach(handleBack);
+    widget.backDispatcher?.attach(
+      handleBack,
+      canBackQuery: () => canNavigateBack,
+    );
     _applyInitialJump();
     widget.controller.addListener(_onChanged);
     _extractionEventSub = widget.controller.extractionEvents.listen(
@@ -170,7 +190,10 @@ class LibraryPageState extends State<LibraryPage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.backDispatcher != widget.backDispatcher) {
       oldWidget.backDispatcher?.detach(handleBack);
-      widget.backDispatcher?.attach(handleBack);
+      widget.backDispatcher?.attach(
+      handleBack,
+      canBackQuery: () => canNavigateBack,
+    );
     }
     if (oldWidget.initialBookId != widget.initialBookId ||
         oldWidget.initialChapterId != widget.initialChapterId ||
@@ -259,45 +282,56 @@ class LibraryPageState extends State<LibraryPage> {
     if (mounted) setState(() {});
   }
 
-  /// 通用下拉刷新：刷新内置 Tailscale 节点状态，并触发已配置的云端/PureCloud 双向同步
+  /// 通用下拉刷新：刷新内置 Tailscale 节点状态，并触发快轨元数据云同步（大文件走后台慢轨，绝不阻塞刷新转圈）。
   Future<void> _handlePullToRefresh() async {
+    void showRefreshSnack(
+      String text, {
+      Duration duration = const Duration(seconds: 2),
+    }) {
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      if (messenger == null) return;
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(duration: duration, content: Text(text)));
+    }
+
     widget.controller.tsnet.refreshStatus();
     final mgr = widget.controller.cloudSync;
     if (mgr.isActiveProviderConfigured) {
-      if (mgr.isSyncing) return;
-      try {
-        final report = await mgr.syncNow(mode: CloudSyncMode.bidirectional);
+      if (mgr.isSyncing) {
         widget.controller.notifyDataChanged();
-        if (mounted) {
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-            SnackBar(
-              duration: const Duration(seconds: 2),
-              content: Text('同步完成：${report.toConciseSummary()}'),
-            ),
-          );
-        }
+        showRefreshSnack(
+          '后台同步进行中，书库已刷新',
+          duration: const Duration(milliseconds: 1500),
+        );
+        return;
+      }
+      try {
+        final report = await mgr
+            .syncNow(
+              mode: CloudSyncMode.bidirectional,
+              waitForPdfTransfers: false,
+            )
+            .timeout(const Duration(seconds: 12));
+        widget.controller.notifyDataChanged();
+        showRefreshSnack('同步完成：${report.toConciseSummary()}');
+        return;
+      } on TimeoutException {
+        mgr.cancelSync();
+        widget.controller.notifyDataChanged();
+        showRefreshSnack('云同步连接超时，已结束刷新（请检查网络或 PureCloud 状态）');
         return;
       } catch (err) {
-        if (mounted) {
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-            SnackBar(
-              duration: const Duration(seconds: 2),
-              content: Text('同步失败：${_cleanErrorText(err)}'),
-            ),
-          );
-        }
+        showRefreshSnack('同步失败：${_cleanErrorText(err)}');
         return;
       }
     }
     widget.controller.notifyDataChanged();
-    if (mounted) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(
-          duration: Duration(milliseconds: 1400),
-          content: Text('已刷新'),
-        ),
-      );
-    }
+    showRefreshSnack(
+      '已刷新',
+      duration: const Duration(milliseconds: 1400),
+    );
   }
 
   Widget _wrapPullToRefresh(
@@ -569,7 +603,9 @@ class LibraryPageState extends State<LibraryPage> {
       builder: (_) => const _CategoryEditorDialog(),
     );
     if (result != null && result.name.isNotEmpty && mounted) {
-      final existing = widget.controller.db.listCategories();
+      final existing = widget.controller.db.listCategories(
+        space: LibrarySpace.professional,
+      );
       final nextOrder = existing.isEmpty
           ? 0
           : existing
@@ -581,6 +617,7 @@ class LibraryPageState extends State<LibraryPage> {
         id: 'cat_${now.microsecondsSinceEpoch}',
         name: result.name,
         discipline: result.discipline.isEmpty ? '通用学术' : result.discipline,
+        librarySpace: LibrarySpace.professional,
         sortOrder: nextOrder,
         createdAt: now,
       );
@@ -634,7 +671,9 @@ class LibraryPageState extends State<LibraryPage> {
     LibraryCategory category,
     int bookCount,
   ) async {
-    final categories = widget.controller.db.listCategories();
+    final categories = widget.controller.db.listCategories(
+      space: LibrarySpace.professional,
+    );
     if (categories.length <= 1) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('至少需保留一个文库分类')),
@@ -703,7 +742,9 @@ class LibraryPageState extends State<LibraryPage> {
   }
 
   Future<void> _moveBookCategorySheet(PureBook book) async {
-    final categories = widget.controller.db.listCategories();
+    final categories = widget.controller.db.listCategories(
+      space: LibrarySpace.professional,
+    );
     final picked = await _showCategoryPickerSheet(
       title: '移动《${book.title}》到分类',
       categories: categories,
@@ -728,7 +769,9 @@ class LibraryPageState extends State<LibraryPage> {
     bool allowCreateNew = false,
   }) async {
     final p = PureReadPalette.of(context);
-    final counts = widget.controller.db.countBooksByCategory();
+    final counts = widget.controller.db.countBooksByCategory(
+      space: LibrarySpace.professional,
+    );
     final selected = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -2306,7 +2349,9 @@ class LibraryPageState extends State<LibraryPage> {
   @override
   Widget build(BuildContext context) {
     final p = PureReadPalette.of(context);
-    final categories = widget.controller.db.listCategories();
+    final categories = widget.controller.db.listCategories(
+      space: LibrarySpace.professional,
+    );
     if (_selectedCategoryId != null &&
         !categories.any((c) => c.id == _selectedCategoryId)) {
       _selectedCategoryId = null;
@@ -2527,12 +2572,113 @@ class LibraryPageState extends State<LibraryPage> {
     );
   }
 
-  /// 文库一级分类首页单行顶栏：[←] 文库 / 共 X 个分类 · Y 本书   [新建分类] [···]
+  /// 文库一级分类首页单行顶栏：
+  /// - 作为双阅读库主页时：左侧液态玻璃「专业 / 娱乐」切换胶囊，右上角透明玻璃小圆圈（更多、AI 助手、设置）；
+  /// - 作为子视图独立挂载时：保留传统 [←] 文库 + 新建分类 + 更多操作。
   Widget _buildCategoriesTopBar(
     PureReadPalette p,
     List<LibraryCategory> categories,
   ) {
-    final totalBooks = widget.controller.db.listBooks().length;
+    final isHomeMode = widget.onSwitchSpace != null;
+    if (isHomeMode) {
+      final tsOnline = widget.controller.tsnet.isOnline;
+      return Container(
+        key: const ValueKey('library-topbar'),
+        height: 54,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        child: Row(
+          children: [
+            LibrarySpaceSwitcher(
+              activeSpace: LibrarySpace.professional,
+              onChanged: widget.onSwitchSpace!,
+            ),
+            const Spacer(),
+            PopupMenuButton<String>(
+              key: const ValueKey('btn-library-more'),
+              tooltip: '导入与更多',
+              onSelected: (action) {
+                if (action == 'import_pdf') {
+                  _importPdfFromCategoryRoot(categories);
+                }
+                if (action == 'import_prpak') _importPrpak();
+                if (action == 'new_category') _createCategoryDialog();
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'import_pdf',
+                  child: Row(
+                    children: [
+                      Icon(Icons.upload_file_rounded, size: 17),
+                      SizedBox(width: 8),
+                      Text('导入 PDF'),
+                    ],
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'import_prpak',
+                  child: Row(
+                    children: [
+                      Icon(Icons.archive_outlined, size: 17),
+                      SizedBox(width: 8),
+                      Text('导入归档 (.prpak)'),
+                    ],
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'new_category',
+                  child: Row(
+                    children: [
+                      Icon(Icons.create_new_folder_outlined, size: 17),
+                      SizedBox(width: 8),
+                      Text('新建分类'),
+                    ],
+                  ),
+                ),
+              ],
+              child: IgnorePointer(
+                child: LiquidGlassCircleButton(
+                  size: 38,
+                  iconSize: 20,
+                  icon: Icons.add_rounded,
+                  semanticLabel: '导入与新建',
+                  tooltip: '',
+                  onTap: () {},
+                ),
+              ),
+            ),
+            if (widget.onOpenAi != null) ...[
+              const SizedBox(width: 9),
+              LiquidGlassCircleButton(
+                key: const ValueKey('btn-open-ai'),
+                size: 38,
+                iconSize: 18,
+                icon: Icons.auto_awesome_outlined,
+                semanticLabel: 'AI 助手',
+                tooltip: 'AI 助手',
+                onTap: widget.onOpenAi!,
+              ),
+            ],
+            if (widget.onOpenSettings != null) ...[
+              const SizedBox(width: 9),
+              LiquidGlassCircleButton(
+                key: const ValueKey('btn-open-settings'),
+                size: 38,
+                iconSize: 18,
+                icon: Icons.settings_outlined,
+                semanticLabel: '设置',
+                tooltip: '设置',
+                badgeDot: tsOnline,
+                onTap: widget.onOpenSettings!,
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    final totalBooks = widget.controller.db
+        .listBooks(space: LibrarySpace.professional)
+        .length;
     return Container(
       key: const ValueKey('library-topbar'),
       height: 54,
@@ -2875,8 +3021,14 @@ class LibraryPageState extends State<LibraryPage> {
     PureReadPalette p,
     List<LibraryCategory> categories,
   ) {
-    final bookCounts = widget.controller.db.countBooksByCategory();
+    final bookCounts = widget.controller.db.countBooksByCategory(
+      space: LibrarySpace.professional,
+    );
+    final totalBooks = widget.controller.db
+        .listBooks(space: LibrarySpace.professional)
+        .length;
     final canDelete = categories.length > 1;
+    final isHomeMode = widget.onSwitchSpace != null;
 
     return Center(
       child: ConstrainedBox(
@@ -2891,6 +3043,43 @@ class LibraryPageState extends State<LibraryPage> {
             ),
             padding: const EdgeInsets.fromLTRB(14, 6, 14, 24),
             children: [
+            if (isHomeMode)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10, left: 2, right: 2),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '专业知识库 · 共 ${categories.length} 个分类 · $totalBooks 本书',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: p.inkMuted),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.icon(
+                      key: const ValueKey('btn-new-category'),
+                      onPressed: _isBusy ? null : () => _createCategoryDialog(),
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 6,
+                        ),
+                        minimumSize: const Size(0, 32),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                      icon: const Icon(
+                        Icons.create_new_folder_outlined,
+                        size: 14,
+                      ),
+                      label: const Text('新建分类', style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ),
+              ),
             if (categories.isEmpty)
               LiquidGlassSurface(
                 tier: LiquidGlassTier.subtle,

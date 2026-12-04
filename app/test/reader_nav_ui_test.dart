@@ -157,7 +157,14 @@ void main() {
       await tester.pumpWidget(PureReadApp(controller: env.controller));
       await tester.pumpAndSettle();
 
-      // 1. 彻底移除左侧菜单栏与三条杠；右上角展示 3 个透明玻璃小圆圈（+、文库、设置）
+      // 0. 主页直接呈现双阅读库（默认专业库），右上角含 AI 助手与设置透明玻璃小圆圈
+      expect(find.byKey(const ValueKey('library-level1-categories')), findsOneWidget);
+      expect(find.byKey(const ValueKey('library-space-switcher')), findsOneWidget);
+      expect(find.byKey(const ValueKey('btn-open-ai')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('btn-open-ai')));
+      await tester.pumpAndSettle();
+
+      // 1. AI 助手页彻底移除左侧菜单栏与三条杠；右上角展示 3 个透明玻璃小圆圈（+、文库、设置）
       expect(find.byKey(const ValueKey('btn-open-drawer')), findsNothing);
       expect(find.byKey(const ValueKey('liquid-nav-drawer')), findsNothing);
       final projBtn = find.byKey(const ValueKey('btn-chat-projects'));
@@ -185,7 +192,7 @@ void main() {
         findsNothing,
       );
 
-      // 2. 点击右上角书本玻璃圆圈进入文库一级分类页（不再直接赤裸呈现书本）
+      // 2. 点击右上角书本玻璃圆圈回到文库一级分类页（不再直接赤裸呈现书本）
       await tester.tap(libBtn);
       await tester.pumpAndSettle();
 
@@ -193,7 +200,7 @@ void main() {
       expect(find.byKey(const ValueKey('btn-new-category')), findsOneWidget);
       expect(find.byKey(const ValueKey('category-card-cat_default')), findsOneWidget);
       expect(find.byKey(const ValueKey('library-topbar')), findsOneWidget);
-      expect(find.byKey(const ValueKey('btn-library-back')), findsOneWidget);
+      expect(find.byKey(const ValueKey('btn-open-ai')), findsOneWidget);
       expect(find.byKey(const ValueKey('btn-open-drawer')), findsNothing);
 
       // 点击分类卡片进入二级分类书架
@@ -219,7 +226,7 @@ void main() {
       expect(find.byKey(const ValueKey('library-level4-study-compact')), findsOneWidget);
       expect(find.byKey(const ValueKey('btn-library-back')), findsOneWidget);
 
-      // 5. 逐级点击左上角透明玻璃圆圈返回：阅读 -> 目录 -> 分类书架 -> 文库分类 -> 首页对话
+      // 5. 逐级点击左上角透明玻璃圆圈返回：阅读 -> 目录 -> 分类书架 -> 文库分类主页，并可随时再点右上角 AI 圆圈进对话
       await tester.tap(find.byKey(const ValueKey('btn-library-back')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('library-level3-toc')), findsOneWidget);
@@ -232,7 +239,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('library-level1-categories')), findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey('btn-library-back')));
+      await tester.tap(find.byKey(const ValueKey('btn-open-ai')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('page-search')), findsOneWidget);
 
@@ -252,9 +259,7 @@ void main() {
       await tester.pumpWidget(PureReadApp(controller: env.controller));
       await tester.pumpAndSettle();
 
-      // 从右上角书本玻璃圆圈进入文库分类 -> 分类书架 -> 目录 -> 阅读页
-      await tester.tap(find.byKey(const ValueKey('btn-open-library')));
-      await tester.pumpAndSettle();
+      // 主页直接落在专业库分类页 -> 分类书架 -> 目录 -> 阅读页
       await tester.tap(find.byKey(const ValueKey('category-card-cat_default')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('book-card-bk_nursing_7')));
@@ -344,6 +349,9 @@ void main() {
       await tester.pumpWidget(PureReadApp(controller: env.controller));
       await tester.pumpAndSettle();
 
+      await tester.tap(find.byKey(const ValueKey('btn-open-ai')));
+      await tester.pumpAndSettle();
+
       final workbench = tester.widget<SearchWorkbenchPage>(
         find.byType(SearchWorkbenchPage),
       );
@@ -354,7 +362,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('btn-library-back')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('page-search')), findsOneWidget);
-      expect(env.controller.topNavIndex, 0);
+      expect(env.controller.topNavIndex, 1);
 
       final workbenchAgain = tester.widget<SearchWorkbenchPage>(
         find.byType(SearchWorkbenchPage),
@@ -395,8 +403,6 @@ void main() {
       await tester.pumpWidget(PureReadApp(controller: env.controller));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('btn-open-library')));
-      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('category-card-cat_default')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('book-card-bk_nursing_7')));
@@ -424,10 +430,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('library-level1-categories')), findsOneWidget);
 
+      // 再验证从主页点进 AI 助手页后，系统返回键可平滑回退至阅读库主页
+      await tester.tap(find.byKey(const ValueKey('btn-open-ai')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('page-search')), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(env.controller.topNavIndex, 0);
-      expect(find.byKey(const ValueKey('page-search')), findsOneWidget);
+      expect(find.byKey(const ValueKey('library-level1-categories')), findsOneWidget);
 
       final err = tester.takeException();
       expect(err, isNull, reason: err is FlutterError ? err.toStringDeep() : '$err');
@@ -464,8 +474,6 @@ void main() {
       await tester.pumpWidget(PureReadApp(controller: env.controller));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('btn-open-library')));
-      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('category-card-cat_default')));
       await tester.pumpAndSettle();
 
@@ -688,8 +696,6 @@ void main() {
       await tester.pumpWidget(PureReadApp(controller: env.controller));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('btn-open-library')));
-      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('category-card-cat_default')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('book-card-bk_nested_toc')));
@@ -822,8 +828,6 @@ void main() {
       await tester.pumpWidget(PureReadApp(controller: env.controller));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('btn-open-library')));
-      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('category-card-cat_default')));
       await tester.pumpAndSettle();
 
@@ -880,9 +884,7 @@ void main() {
       await tester.pumpWidget(PureReadApp(controller: env.controller));
       await tester.pumpAndSettle();
 
-      // 1) 点进文库直接看到分类首页（而非直接展示书）
-      await tester.tap(find.byKey(const ValueKey('btn-open-library')));
-      await tester.pumpAndSettle();
+      // 1) 启动主页直接看到专业库分类首页（而非直接展示书）
       expect(find.byKey(const ValueKey('library-level1-categories')), findsOneWidget);
       expect(find.byKey(const ValueKey('library-level2-books')), findsNothing);
 

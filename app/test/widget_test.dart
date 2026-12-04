@@ -562,7 +562,13 @@ void main() {
       await tester.pumpWidget(PureReadApp(controller: controller));
       await tester.pumpAndSettle();
 
-      // Top bar removes left drawer completely; exposes 3 Liquid Glass circle buttons at top-right
+      // Default homepage is dual-library (professional space) with top-right AI circle button
+      expect(find.byKey(const ValueKey('library-space-switcher')), findsOneWidget);
+      expect(find.byKey(const ValueKey('btn-open-ai')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('btn-open-ai')));
+      await tester.pumpAndSettle();
+
+      // AI workbench removes left drawer completely; exposes 3 Liquid Glass circle buttons at top-right
       expect(find.byKey(const ValueKey('btn-open-drawer')), findsNothing);
       expect(find.byKey(const ValueKey('liquid-nav-drawer')), findsNothing);
       expect(find.byKey(const ValueKey('btn-chat-projects')), findsOneWidget);
@@ -645,14 +651,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('核验正确'), findsOneWidget);
 
-      // 2. Mobile vertical (390x844): return back to Search via back button chain -> same rules apply
+      // 2. Mobile vertical (390x844): return back to Library root then open AI workbench -> same rules apply
       await tester.tap(find.byKey(const ValueKey('btn-library-back')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('btn-library-back')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('btn-library-back')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('btn-library-back')));
+      await tester.tap(find.byKey(const ValueKey('btn-open-ai')));
       await tester.pumpAndSettle();
       await tester.binding.setSurfaceSize(const Size(390, 844));
       await tester.pumpAndSettle();
